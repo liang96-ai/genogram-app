@@ -9,6 +9,7 @@ import CaseList from './components/CaseList/CaseList';
 import { ExportDialog } from './components/CaseList/ExportImportDialog';
 import ScaleDialog from './components/Scales/ScaleDialog';
 import InstallBanner from './components/InstallBanner';
+import SettingsDialog from './components/CaseList/SettingsDialog';
 import AboutDialog from './components/About/AboutDialog';
 import EyeComfortButton from './components/EyeComfort/EyeComfortButton';
 import { SupportAutoPrompt, SupportDialog } from './components/About/SupportDialog';
@@ -29,6 +30,7 @@ import { createPortal } from 'react-dom';
 import { deleteConfirmSpec } from './services/deleteSelection';
 import { shouldSkipMirror } from './services/saveSemantics';
 import { recordEdit } from './services/backupReminder';
+import { circlesToCarry } from './services/groupMove';
 import { flushDrafts } from './services/draftFlush';
 import { setupPwaInstallListener } from './services/pwaInstall';
 import {
@@ -88,6 +90,7 @@ export default function App() {
   const loadLanguage = useGenogramStore((s) => s.loadLanguage);
   const loadPrivacySettings = useGenogramStore((s) => s.loadPrivacySettings);
   const loadProbandStyle = useGenogramStore((s) => s.loadProbandStyle);
+  const loadYearDisplay = useGenogramStore((s) => s.loadYearDisplay);
 
   const t = useT();
   // 鍵盤 handler(useEffect 內)要用翻譯:走 ref,避免語言切換把整個 listener 重掛
@@ -203,6 +206,7 @@ export default function App() {
           loadCaseList(),
           loadLanguage(),
           loadProbandStyle(),
+          loadYearDisplay(),
           loadPrivacySettings(),
         ]);
 
@@ -255,6 +259,7 @@ export default function App() {
     loadCaseList,
     loadLanguage,
     loadProbandStyle,
+    loadYearDisplay,
   ]);
 
   // 「帶著做一次」只在編輯畫面進行;回到清單就結束(1.6.0)
@@ -421,12 +426,14 @@ export default function App() {
 
       // 方向鍵微調(2026-08-27 決議)—— 滑鼠手不穩的使用者也能精修排版。
       // 連續按算一個手勢:第一下先存快照,停 600ms 後補記一格復原(照拖曳的 commitMoveHistory 模式)
+      // 選取的人物、網絡單位一起移;群組移動時,整圈都在選取內的同住圈/生態圈也跟著移
+      const nudgeUnitIds = useGenogramStore.getState().selectedUnitIds;
       if (
         (e.key === 'ArrowUp' ||
           e.key === 'ArrowDown' ||
           e.key === 'ArrowLeft' ||
           e.key === 'ArrowRight') &&
-        selectedPersonIds.length > 0 &&
+        (selectedPersonIds.length > 0 || nudgeUnitIds.length > 0) &&
         currentCase
       ) {
         e.preventDefault();
@@ -437,11 +444,19 @@ export default function App() {
         if (nudgeRef.current.before === null) {
           nudgeRef.current.before = currentCase;
         }
-        for (const id of selectedPersonIds) {
-          const p = useGenogramStore
-            .getState()
-            .currentCase?.persons.find((x) => x.id === id);
-          if (p) movePerson(id, p.position.x + dx, p.position.y + dy);
+        const st = useGenogramStore.getState();
+        const latest = st.currentCase;
+        if (latest) {
+          const carried = circlesToCarry(latest, selectedPersonIds, nudgeUnitIds);
+          for (const id of selectedPersonIds) {
+            const p = latest.persons.find((x) => x.id === id);
+            if (p) movePerson(id, p.position.x + dx, p.position.y + dy);
+          }
+          for (const id of nudgeUnitIds) {
+            const u = (latest.networkUnits ?? []).find((x) => x.id === id);
+            if (u) st.moveNetworkUnit(id, u.position.x + dx, u.position.y + dy);
+          }
+          st.placeCarriedCircles(carried, dx, dy);
         }
         if (nudgeRef.current.timer !== null) {
           window.clearTimeout(nudgeRef.current.timer);
@@ -712,6 +727,7 @@ function Toolbar({
   const [exportOpen, setExportOpen] = useState(false);
   const [activeScaleId, setActiveScaleId] = useState<string | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [quickBuildOpen, setQuickBuildOpen] = useState(false);
   const [supportOpen, setSupportOpen] = useState(false);
   const [kinshipOpen, setKinshipOpen] = useState(false);
@@ -1005,6 +1021,14 @@ function Toolbar({
             }}
           />
           <MenuItem
+            icon={<Icon name="settings" />}
+            label={t('menu.settings')}
+            onClick={() => {
+              setOpen(false);
+              setSettingsOpen(true);
+            }}
+          />
+          <MenuItem
             icon={<Icon name="heart" />}
             label={t('menu.support')}
             onClick={() => {
@@ -1022,6 +1046,7 @@ function Toolbar({
         </Suspense>
       )}
       {aboutOpen && <AboutDialog onClose={() => setAboutOpen(false)} />}
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
       {supportOpen && <SupportDialog onClose={() => setSupportOpen(false)} />}
       {quickBuildOpen && (
         <Suspense fallback={null}>

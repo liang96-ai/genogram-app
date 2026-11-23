@@ -15,6 +15,12 @@ import type {
   RelationSubType,
 } from '../types/genogram';
 import { addDeletedCaseId, db } from '../services/database';
+import { decideYearDisplay, isTaiwan, localeEnv, type YearDisplay } from '../services/yearDisplay';
+/** 使用者親手選的年份顯示(沒選過就不存,依地區決定) */
+const YEAR_DISPLAY_KEY = 'yearDisplayChoice';
+import { pickMarriageOrder } from '../services/marriageOrder';
+import { contentBounds } from '../services/contentBounds';
+import { shiftPoints, type CarriedCircles } from '../services/groupMove';
 import { deleteCaseFolder, writeCaseJson } from '../services/fileSystem';
 import {
   AFFAIR_SUBTYPES,
@@ -658,6 +664,11 @@ type GenogramStore = {
   probandStyle: 'border' | 'traditional';
   setProbandStyle: (s: 'border' | 'traditional') => void;
   loadProbandStyle: () => Promise<void>;
+  /** 年份顯示:全域偏好(取代逐人的 useLocalYear)。內部資料永遠存西元,只影響顯示 */
+  yearDisplay: YearDisplay;
+  setYearDisplay: (v: YearDisplay) => void;
+  /** 沒存過 → 掃所有個案:有人勾過民國年就 roc、否則 ad,並寫回 */
+  loadYearDisplay: () => Promise<void>;
 
   privacyEnabled: boolean;
   privateFields: Record<PrivacyField, boolean>;
@@ -770,6 +781,8 @@ type GenogramStore = {
   attachParents: (childId: string, parentIds: string[], primary: boolean) => void;
 
   updateLine: (id: string, patch: Partial<Line>, opts?: EditOpts) => void;
+  /** Tab2 選序號:婚姻線撞號時其他段往後推(一步復原);互動關係線只改自己 */
+  pickLineOrder: (id: string, n: number | undefined) => void;
   removeLine: (id: string) => void;
   /** 一次刪多條線 = 一格復原(配對的親子線一起刪,與 removeLine 同規) */
   removeLines: (ids: string[]) => void;
@@ -957,6 +970,8 @@ type GenogramStore = {
   removeEcosystem: (id: string) => void;
   updateEcosystem: (id: string, patch: Partial<Ecosystem>) => void;
   moveEcosystem: (id: string, dx: number, dy: number) => void;
+  /** 群組移動帶著走的圈:頂點設成「原始頂點 + (dx, dy)」(不推歷史,由拖曳/微調收尾時統一記一格) */
+  placeCarriedCircles: (carried: CarriedCircles, dx: number, dy: number) => void;
   // 編輯時:transient 更新 points(不進 history),commit 時把編輯前 points 推 history
   setEcosystemPointsTransient: (
     id: string,
@@ -1356,6 +1371,26 @@ export const useGenogramStore = create<GenogramStore>((set, get) => ({
       }
     } catch (err) {
       console.error('loadProbandStyle failed:', err);
+    }
+  },
+
+  yearDisplay: isTaiwan(localeEnv()) ? 'roc' : 'ad',
+  setYearDisplay: (v) => {
+    set({ yearDisplay: v });
+    // 只有使用者在設定頁親手選的才存;沒選過就每次依地區決定
+    db.settings.put({ key: YEAR_DISPLAY_KEY, value: v }).catch(() => undefined);
+  },
+  loadYearDisplay: async () => {
+    try {
+      const rec = await db.settings.get(YEAR_DISPLAY_KEY);
+      const saved = rec && typeof rec === 'object' ? (rec as { value: unknown }).value : undefined;
+      if (saved === 'ad' || saved === 'roc') {
+        set({ yearDisplay: saved });
+        return;
+      }
+      set({ yearDisplay: decideYearDisplay(await db.cases.toArray(), localeEnv()) });
+    } catch (err) {
+      console.error('loadYearDisplay failed:', err);
     }
   },
 
@@ -1896,6 +1931,13 @@ export const useGenogramStore = create<GenogramStore>((set, get) => ({
     }
     set({ ...pushHistory(c, history, newCase) });
     openEditStep('line', id, get().history.past.length);
+  },
+
+  pickLineOrder: (id, n) => {
+    const { currentCase: c, history } = get();
+    if (!c) return;
+    const lines = pickMarriageOrder(c.persons, c.lines, id, n);
+    set({ ...pushHistory(c, history, touch({ ...c, lines })) });
   },
 
   removeLine: (id) => get().removeLines([id]),
@@ -2583,36 +2625,13 @@ export const useGenogramStore = create<GenogramStore>((set, get) => ({
   resetView: () => set({ viewPan: { x: 0, y: 0 }, viewZoom: 1 }),
   centerViewOnContent: (viewportW, viewportH) => {
     const cc = get().currentCase;
-    if (!cc || cc.persons.length === 0) {
+    const b = cc ? contentBounds(cc) : null;
+    if (!b) {
       set({ viewPan: { x: 0, y: 0 } });
       return;
     }
-    // 算所有圖形(含網絡單位 / 生態圈頂點)的 bounding box
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const p of cc.persons) {
-      const hw = (p.shape === 'institution' ? 90 : SHAPE_HALF) + 20;
-      const hh = SHAPE_HALF + 20;
-      minX = Math.min(minX, p.position.x - hw);
-      minY = Math.min(minY, p.position.y - hh);
-      maxX = Math.max(maxX, p.position.x + hw);
-      maxY = Math.max(maxY, p.position.y + hh);
-    }
-    for (const u of cc.networkUnits ?? []) {
-      minX = Math.min(minX, u.position.x - 90);
-      minY = Math.min(minY, u.position.y - 20);
-      maxX = Math.max(maxX, u.position.x + 90);
-      maxY = Math.max(maxY, u.position.y + 20);
-    }
-    for (const e of cc.ecosystems ?? []) {
-      for (const pt of e.points) {
-        minX = Math.min(minX, pt.x);
-        minY = Math.min(minY, pt.y);
-        maxX = Math.max(maxX, pt.x);
-        maxY = Math.max(maxY, pt.y);
-      }
-    }
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
+    const centerX = (b.minX + b.maxX) / 2;
+    const centerY = (b.minY + b.maxY) / 2;
     const { viewZoom: zoom } = get();
     // pan = viewportCenter - centerSvg * zoom
     set({
@@ -2625,27 +2644,20 @@ export const useGenogramStore = create<GenogramStore>((set, get) => ({
 
   fitView: (viewportW, viewportH) => {
     const cc = get().currentCase;
-    if (!cc || cc.persons.length === 0) {
+    const b = cc ? contentBounds(cc) : null;
+    if (!b) {
       set({ viewPan: { x: 0, y: 0 }, viewZoom: 1 });
       return;
     }
     const PAD = 60;
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const p of cc.persons) {
-      const hw = (p.shape === 'institution' ? 90 : SHAPE_HALF) + 20;
-      const hh = SHAPE_HALF + 20;
-      minX = Math.min(minX, p.position.x - hw);
-      minY = Math.min(minY, p.position.y - hh);
-      maxX = Math.max(maxX, p.position.x + hw);
-      maxY = Math.max(maxY, p.position.y + hh);
-    }
-    const contentW = Math.max(1, maxX - minX);
-    const contentH = Math.max(1, maxY - minY);
+    const contentW = Math.max(1, b.maxX - b.minX);
+    const contentH = Math.max(1, b.maxY - b.minY);
     const zoomX = (viewportW - PAD * 2) / contentW;
     const zoomY = (viewportH - PAD * 2) / contentH;
+    // 只縮小不放大
     const zoom = clampZoom(Math.min(zoomX, zoomY, 1));
-    const centerX = (minX + maxX) / 2;
-    const centerY = (minY + maxY) / 2;
+    const centerX = (b.minX + b.maxX) / 2;
+    const centerY = (b.minY + b.maxY) / 2;
     // pan: viewport center = pan + centerSvg * zoom  →  pan = viewportCenter - centerSvg * zoom
     set({
       viewPan: {
@@ -3367,6 +3379,26 @@ export const useGenogramStore = create<GenogramStore>((set, get) => ({
               }
             : e,
         ),
+      }),
+    });
+  },
+  placeCarriedCircles: (carried, dx, dy) => {
+    const c = get().currentCase;
+    if (!c) return;
+    if (carried.households.length === 0 && carried.ecosystems.length === 0) return;
+    const hh = new Map(carried.households.map((h) => [h.id, h.points]));
+    const eco = new Map(carried.ecosystems.map((e) => [e.id, e.points]));
+    set({
+      currentCase: touch({
+        ...c,
+        households: (c.households ?? []).map((h) => {
+          const orig = hh.get(h.id);
+          return orig ? { ...h, points: shiftPoints(orig, dx, dy) } : h;
+        }),
+        ecosystems: (c.ecosystems ?? []).map((e) => {
+          const orig = eco.get(e.id);
+          return orig ? { ...e, points: shiftPoints(orig, dx, dy) } : e;
+        }),
       }),
     });
   },

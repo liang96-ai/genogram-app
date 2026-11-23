@@ -3,6 +3,25 @@
 給使用者看的版本說明。技術細節請見 git 歷史。
 User-facing release notes; see git history for technical details.
 
+## 1.7.0 — 2026-11-23
+
+**English summary:** A settings page, smoother navigation, and tidier circles. Year display (ROC or AD) is now one app-wide switch in the new Settings page instead of a checkbox on every person; Taiwan defaults to ROC years. The mouse wheel and two-finger scrolling now move the canvas, while Ctrl/⌘ + wheel or a pinch zooms around the pointer; the 100% button zooms in place and Fit includes units and circles. You can pick the number shown on a marriage line (1–8), and other marriages shift to make room; relationship lines can carry a number as your own marker. Age accepts approximate input and shows 40+ or ?. Household circles now route around people who are not members and have rounded corners; circles drawn with the pen follow your hand and tidy up into the same rounded shape. Selecting everything and dragging now moves circles too.
+
+### 新功能
+- **設定頁。** 首頁和畫布的選單多一項「設定」:年份顯示、案主標示、語言、護眼暖色都在這裡。
+- **年份改成整個 App 一個開關。** 民國或西元在設定頁選一次就好,不用再每個人勾。台灣地區預設民國年,其他地區預設西元;資料本身沒有變。
+- **婚姻序號可以自己選。** 點婚姻線,「網絡關係」分頁多一排「自動 1–8」。選到另一段已經用的號碼時,那一段會自動往後排;按「自動」回到由左到右編號。互動關係線也可以標 1–8,當作你自己的記號。
+- **年齡可以填大概。** 輸入「40幾」「40多」「約45」,圖上顯示 40+、45+;輸入「?」或「不詳」顯示 ?。打字快速建立也認得「媽媽 40幾」。
+
+### 改進
+- **滾輪和觸控板改成移動畫面。** 滾輪或雙指滑動是平移;⌘/Ctrl + 滾輪或雙指捏合才是縮放,而且以游標位置為中心。以前在觸控板上滑一下畫面就被放大縮小。
+- **100% 按鈕原地縮放**,不再跳回左上角;「適應視窗」會把機構、同住圈、生態圈一起算進去。
+- **同住圈會繞開不是成員的人。** 自動形狀沿著成員走,中間夾著別人或機構時會繞過去;轉角改成圓弧(調過形狀的圈也是)。
+- **畫筆更順。** 畫的時候線跟著手走,不再一格一格跳;放開後自動整理成圓角的圈,外觀和同住圈一致。
+- **全選拖曳時,圈跟著走。** 成員都被選到的同住圈(包含調過形狀的)和裡面的東西都被選到的生態圈會一起移動,按一次復原全部退回。
+- 方向鍵可以微調選到的機構;拖動機構之後可以復原。
+- 匯出勾「隱藏關係細節」時,關係線上的數字標記也會拿掉。
+
 ## 1.6.3 — 2026-11-10
 
 **English summary:** Smaller downloads and better search visibility. App icons were compressed, so the offline copy the app keeps is about 1.3 MB smaller. Guide page titles and descriptions are shorter so search results show them in full, the sitemap now tells search engines when pages changed, and the home page carries a short description for crawlers that do not run JavaScript.

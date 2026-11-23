@@ -17,6 +17,7 @@ import type {
   MedicalCondition,
   Person,
 } from '../types/genogram';
+import { formatAgeLabel, parseAgeInput, type AgeApprox } from './ageInput';
 import { MARRIAGE_SUBTYPES as MARRIAGE_KINDS, ORIGIN_PARENT_SUBTYPES } from './relationKinds';
 
 // ==================== 線型分類 ====================
@@ -188,6 +189,8 @@ export type ParsedToken = {
   kind: TokenKind;
   /** 正規化後的值(age → 數字字串;phone → 去掉連字號) */
   value?: string;
+  /** age token 的約略標記(40幾 → plus) */
+  approx?: AgeApprox;
   /** 使用者是否可在預覽點擊切換三態(備註 ↔ 姓名 ↔ 疾病) */
   switchable: boolean;
   /** 學歷 token 附帶的就學狀態(畢業 / 在學 / 肄業) */
@@ -206,6 +209,8 @@ export type ParsedLine = {
   unsupportedWord?: string;
   name?: string;
   age?: number;
+  /** 年齡約略標記(40幾 → plus);歿者的享年不帶標記 */
+  ageApprox?: AgeApprox;
   lifeSpan?: number;
   /** 學歷:學校名稱、學歷程度或年級(國一、大三…) */
   education?: string;
@@ -316,12 +321,13 @@ function asPhone(raw: string): string | null {
   return null;
 }
 
-/** 年齡:`58歲` / `58 years` / 裸數字 ≤120 */
-function asAge(raw: string): number | null {
-  const m = /^(\d{1,3})\s*(?:歲|y|yo|yrs?)?$/i.exec(raw);
-  if (!m) return null;
-  const n = Number(m[1]);
-  return n >= 0 && n <= 120 ? n : null;
+/** 年齡:`58歲` / `58 years` / 裸數字 ≤120,另收 `40幾` `約45` `45左右`(走 parseAgeInput)。
+ *  `?`、不詳不當年齡(一行裡的問號更可能是備註);中文數字也不收,避免誤吃名字或備註 */
+function asAge(raw: string): { age: number; approx?: AgeApprox } | null {
+  if (!/\d/.test(raw.normalize('NFKC'))) return null;
+  const r = parseAgeInput(raw);
+  if (!r || r.age === undefined) return null;
+  return { age: r.age, approx: r.approx };
 }
 
 /**
@@ -352,7 +358,7 @@ export function parseQuickLine(
   };
 
   // 第一輪:逐 token 判定 kind(不套 override)。用 for 迴圈是為了能回看前一個 token(姓名猜測)
-  const kinds: { kind: TokenKind; value?: string; educationStatus?: EducationStatus }[] = [];
+  const kinds: { kind: TokenKind; value?: string; approx?: AgeApprox; educationStatus?: EducationStatus }[] = [];
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
     const low = w.toLowerCase();
@@ -385,7 +391,7 @@ export function parseQuickLine(
     // 4. 年齡
     const age = asAge(w);
     if (age !== null) {
-      kinds.push({ kind: 'age', value: String(age) });
+      kinds.push({ kind: 'age', value: String(age.age), approx: age.approx });
       continue;
     }
     // 5. 疾病字典(內建 + 使用者本機累積)
@@ -433,6 +439,7 @@ export function parseQuickLine(
       raw: w,
       kind,
       value: base.value,
+      approx: base.approx,
       educationStatus: base.educationStatus,
       switchable,
       overridden: switchable && !!ov && ov !== base.kind,
@@ -452,7 +459,10 @@ export function parseQuickLine(
         if (tk.value && !out.phones.includes(tk.value)) out.phones.push(tk.value);
         break;
       case 'age':
-        if (out.age === undefined && tk.value) out.age = Number(tk.value);
+        if (out.age === undefined && tk.value) {
+          out.age = Number(tk.value);
+          out.ageApprox = tk.approx;
+        }
         break;
       case 'disease':
         if (!out.diseases.includes(tk.raw)) out.diseases.push(tk.raw);
@@ -480,6 +490,7 @@ export function parseQuickLine(
   if (out.deceased && out.age !== undefined) {
     out.lifeSpan = out.age;
     out.age = undefined;
+    out.ageApprox = undefined;
     for (const tk of out.tokens) if (tk.kind === 'age') tk.kind = 'lifeSpan';
   }
 
@@ -1045,7 +1056,11 @@ export function buildPlan(input: {
         });
       };
       push('name', existing.basicInfo?.name, parsed.name);
-      push('age', existing.textInfo?.age, parsed.age);
+      push(
+        'age',
+        existing.textInfo?.age === undefined ? undefined : formatAgeLabel(existing.textInfo.age, existing.textInfo.ageApprox),
+        parsed.age === undefined ? undefined : formatAgeLabel(parsed.age, parsed.ageApprox),
+      );
       push('lifeSpan', existing.textInfo?.lifeSpan, parsed.lifeSpan);
       push('education', existing.basicInfo?.education, parsed.education);
     }

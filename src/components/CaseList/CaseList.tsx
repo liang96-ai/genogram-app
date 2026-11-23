@@ -16,6 +16,7 @@ import { db } from '../../services/database';
 import { syncAfterFolderPick } from '../../services/folderSync';
 import { daysSinceBackupIfShouldRemind } from '../../services/backupReminder';
 import FeedbackDialog from './FeedbackDialog';
+import SettingsDialog from './SettingsDialog';
 import PrivacyWelcomeDialog, {
   hasAcknowledgedPrivacy,
   markAcknowledged,
@@ -59,6 +60,7 @@ export default function CaseList() {
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [kinshipOpen, setKinshipOpen] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   // 個案已刪除、但資料夾備份檔因權限休眠刪不掉 → 提示手動清(#125)
   const [folderDeleteWarn, setFolderDeleteWarn] = useState(false);
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -300,6 +302,14 @@ export default function CaseList() {
                   />
                 )}
                 <MenuSeparator />
+                <HomeMenuItem
+                  icon={<Icon name="settings" />}
+                  label={t('menu.settings')}
+                  onClick={() => {
+                    setSettingsOpen(true);
+                    setMenuOpen(false);
+                  }}
+                />
                 <HomeMenuItem
                   icon={<Icon name="mail" />}
                   label={t('menu.feedback')}
@@ -878,6 +888,7 @@ export default function CaseList() {
       {aboutOpen && (
         <AboutDialog onClose={() => setAboutOpen(false)} />
       )}
+      {settingsOpen && <SettingsDialog onClose={() => setSettingsOpen(false)} />}
       {feedbackOpen && (
         <FeedbackDialog onClose={() => setFeedbackOpen(false)} />
       )}

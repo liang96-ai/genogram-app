@@ -17,7 +17,7 @@ test('⑲ 重組家庭範本:媽媽的兩段婚姻標 1、2,同住圈可切成�
   await expect(app.locator('[data-marriage-order]')).toHaveCount(2);
 
   // 2. 點同住圈的邊線選取 → 按「輪住」→ 存進資料
-  await app.locator('[data-hh-id] polygon').nth(1).dispatchEvent('pointerdown', { bubbles: true });
+  await app.locator('[data-hh-id] path').nth(1).dispatchEvent('pointerdown', { bubbles: true });
   await app.locator('[data-action="zone-toggle"]').dispatchEvent('pointerdown', { bubbles: true });
   await expect
     .poll(async () => (await readCaseByName(app, 'E2E 範本'))?.households?.[0]?.rotating, { timeout: 8000 })

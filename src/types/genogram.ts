@@ -24,10 +24,8 @@ export type Person = {
   // 完整日期(年月日)
   birthDate?: PartialDate;
   deathDate?: PartialDate;
-  /** 出生 / 死亡年份是否以在地年份顯示
-   *  - true:UI 下拉與畫布顯示用民國年(西元 - 1911)
-   *  - false / undefined:用西元年
-   *  內部資料永遠存西元 — 此 flag 只影響顯示層 */
+  /** 舊檔相容,不再寫入:年份顯示改為全域設定(store.yearDisplay)。
+   *  只在首次啟動時掃舊個案,決定全域預設是否為民國年。 */
   useLocalYear?: boolean;
 
   // 醫療 / 用藥
@@ -135,6 +133,8 @@ export type CustomMark = {
 export type TextInfo = {
   birthYear?: string;
   age?: number;
+  /** 年齡約略標記(選填):plus=「40幾」「約45」顯示 40+、45+;unknown=不詳顯示 ?(此時 age 為 undefined) */
+  ageApprox?: 'plus' | 'unknown';
   deathYear?: string;
   lifeSpan?: number;
   location?: string;
@@ -194,6 +194,8 @@ export type Line = {
   /** 是否保密(圖片匯出隱藏關係細節時整條移除)*/
   private?: boolean;
   scale?: number;
+  /** 使用者自填的序號 1–8:婚姻線=第幾段婚姻(覆蓋自動),互動關係線=純標記數字 */
+  order?: number;
 };
 
 export type LineCategory = 'member' | 'relation';

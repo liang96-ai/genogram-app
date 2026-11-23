@@ -713,7 +713,9 @@ export default function Line({
         const noteY = arcEnabled
           ? (1 - tt) ** 2 * startY + 2 * (1 - tt) * tt * arcCtrlY + tt ** 2 * endY
           : startY + (endY - startY) * tt;
-        const firstY = noteY - ((lines.length - 1) * lineHeight) / 2;
+        // 有標號徽章(半徑 7.5)時,備註往下挪到徽章下方
+        const hasBadge = line.category === 'relation' && line.order != null;
+        const firstY = hasBadge ? noteY + 18 : noteY - ((lines.length - 1) * lineHeight) / 2;
         return (
           <text
             data-line-note=""
@@ -735,6 +737,35 @@ export default function Line({
               </tspan>
             ))}
           </text>
+        );
+      })()}
+
+      {/* 互動關係線標號(純標記):小圓徽章壓在線的中點(斷絕類 t=0.3);
+          有備註時備註整段往下挪到徽章下方,兩者不重疊。 */}
+      {line.category === 'relation' && line.order != null && !dragging && (() => {
+        const tt = line.subType === 'cutoff' || line.subType === 'cutoff-repaired' ? 0.3 : 0.5;
+        const bx = arcEnabled
+          ? (1 - tt) ** 2 * startX + 2 * (1 - tt) * tt * arcCtrlX + tt ** 2 * endX
+          : startX + (endX - startX) * tt;
+        const by = arcEnabled
+          ? (1 - tt) ** 2 * startY + 2 * (1 - tt) * tt * arcCtrlY + tt ** 2 * endY
+          : startY + (endY - startY) * tt;
+        return (
+          <g data-relation-order={line.order} style={{ pointerEvents: 'none' }}>
+            <circle cx={bx} cy={by} r={7.5} fill="#ffffff" stroke="#6e6e73" strokeWidth={1.3} />
+            <text
+              x={bx}
+              y={by}
+              textAnchor="middle"
+              dominantBaseline="central"
+              fontSize={10}
+              fontWeight={600}
+              fill="#6e6e73"
+              style={{ userSelect: 'none' }}
+            >
+              {line.order}
+            </text>
+          </g>
         );
       })()}
 

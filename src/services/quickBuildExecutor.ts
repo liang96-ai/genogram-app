@@ -141,6 +141,7 @@ function applyAttributes(
   let textChanged = false;
   if (parsed.age !== undefined && allowField(plan, 'age', decisions)) {
     textInfo.age = parsed.age;
+    textInfo.ageApprox = parsed.ageApprox;
     textChanged = true;
   }
   if (

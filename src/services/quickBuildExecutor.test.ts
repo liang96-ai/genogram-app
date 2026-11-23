@@ -119,6 +119,14 @@ describe('executeQuickBuild — 驗收案例(真實 store)', () => {
     expect(mom.medicalConditions?.map((c) => c.name)).toEqual(['糖尿病']);
   });
 
+  it('「媽媽 40幾」建立後 age=40、ageApprox=plus', () => {
+    const { after } = run('爸爸 58歲\n媽媽 40幾');
+    const mom = after.persons.find((p) => p.textInfo?.age === 40)!;
+    expect(mom.textInfo?.ageApprox).toBe('plus');
+    const dad = after.persons.find((p) => p.textInfo?.age === 58)!;
+    expect(dad.textInfo?.ageApprox).toBeUndefined();
+  });
+
   it('學歷寫進教育程度與就學狀態(以前「國一」會變成名字)', () => {
     const { after } = run('哥哥 國一\n姊姊 台灣大學 畢業');
     const byEdu = (e: string) => after.persons.find((p) => p.basicInfo?.education === e);

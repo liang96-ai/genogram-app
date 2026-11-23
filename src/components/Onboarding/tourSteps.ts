@@ -39,7 +39,7 @@ export function detailsSignature(c: Genogram): Record<string, string> {
   const out: Record<string, string> = {};
   for (const p of c.persons) {
     const b = p.birthDate;
-    out[p.id] = `${p.textInfo?.age ?? ''}:${b?.year ?? ''}-${b?.month ?? ''}-${b?.day ?? ''}:${p.lifeStatus ?? ''}`;
+    out[p.id] = `${p.textInfo?.age ?? ''}${p.textInfo?.ageApprox ?? ''}:${b?.year ?? ''}-${b?.month ?? ''}-${b?.day ?? ''}:${p.lifeStatus ?? ''}`;
   }
   return out;
 }

@@ -1,6 +1,7 @@
 import { useRef } from 'react';
 import { clampZoom, useGenogramStore } from '../../store/genogramStore';
 import { useT } from '../../i18n';
+import { zoomAtPoint } from '../../services/viewMath';
 import Icon from '../ui/Icon';
 
 /**
@@ -12,7 +13,6 @@ export default function ViewToolbar() {
   const viewZoom = useGenogramStore((s) => s.viewZoom);
   const inspectorSide = useGenogramStore((s) => s.inspectorSide);
   const inspectorCollapsed = useGenogramStore((s) => s.inspectorCollapsed);
-  const resetView = useGenogramStore((s) => s.resetView);
   const fitView = useGenogramStore((s) => s.fitView);
   const drawMode = useGenogramStore((s) => s.drawMode);
   const undo = useGenogramStore((s) => s.undo);
@@ -31,23 +31,18 @@ export default function ViewToolbar() {
     return { w: r.width, h: r.height };
   };
 
-  // 以畫面中心為基準縮放
-  const zoomByFactor = (factor: number) => {
+  // 以畫面中心為基準縮放到指定倍率(畫面中心那一點縮放後仍在中心)
+  const zoomTo = (target: number) => {
     const vp = getViewport();
     if (!vp) return;
     const state = useGenogramStore.getState();
     const { viewPan, viewZoom } = state;
-    const cx = vp.w / 2;
-    const cy = vp.h / 2;
-    const svgX = (cx - viewPan.x) / viewZoom;
-    const svgY = (cy - viewPan.y) / viewZoom;
-    const newZoom = clampZoom(viewZoom * factor);
+    const newZoom = clampZoom(target);
     if (newZoom === viewZoom) return;
-    state.setView(
-      { x: cx - svgX * newZoom, y: cy - svgY * newZoom },
-      newZoom,
-    );
+    state.setView(zoomAtPoint(viewPan, viewZoom, newZoom, vp.w / 2, vp.h / 2), newZoom);
   };
+  const zoomByFactor = (factor: number) =>
+    zoomTo(useGenogramStore.getState().viewZoom * factor);
 
   const onFit = () => {
     const vp = getViewport();
@@ -91,7 +86,7 @@ export default function ViewToolbar() {
         <Minus />
       </IconBtn>
       <button
-        onClick={resetView}
+        onClick={() => zoomTo(1)}
         title={t('view.resetZoom')}
         style={{
           minWidth: 54,

@@ -14,6 +14,7 @@ import {
   type PrivacySection,
 } from '../../store/genogramStore';
 import { useT } from '../../i18n';
+import { formatAgeLabel, parseAgeInput, type AgeApprox } from '../../services/ageInput';
 import { useDraftField } from '../../hooks/useDraftField';
 import { SYMBOLS } from '../Gallery/symbolData';
 import EditableSelect from './EditableSelect';
@@ -274,6 +275,7 @@ export default function Tab1Basic({ person }: Props) {
   const showConfirm = useGenogramStore((s) => s.showConfirm);
   const probandStyle = useGenogramStore((s) => s.probandStyle);
   const setProbandStyle = useGenogramStore((s) => s.setProbandStyle);
+  const yearDisplay = useGenogramStore((s) => s.yearDisplay);
 
   // 姓名 / 備註:草稿型文字欄位(hooks/useDraftField)—— 停手 0.8 秒 / 失焦 / 寫檔前 / 卸載結算,
   // 一次輸入 = 一格復原。延遲結算可能在人物已被刪除或切換個案後才跑:人物不在了就放棄。
@@ -319,7 +321,7 @@ export default function Tab1Basic({ person }: Props) {
       birthDate: next,
       textInfo: {
         ...person.textInfo,
-        ...(next.year ? { age: syncedAge ?? undefined } : {}),
+        ...(next.year ? { age: syncedAge ?? undefined, ageApprox: undefined } : {}),
       },
     });
   };
@@ -332,7 +334,7 @@ export default function Tab1Basic({ person }: Props) {
       textInfo: {
         ...person.textInfo,
         ...(person.birthDate?.year
-          ? { age: syncedAge ?? undefined, lifeSpan: syncedAge ?? undefined }
+          ? { age: syncedAge ?? undefined, ageApprox: undefined, lifeSpan: syncedAge ?? undefined }
           : {}),
       },
     });
@@ -561,29 +563,20 @@ export default function Tab1Basic({ person }: Props) {
               }
               field="age"
             />
-            <input
-              type="number"
+            <AgeInput
+              key={person.id}
               readOnly={hasBirthYear}
-              value={
-                hasBirthYear
-                  ? (computedAge ?? '')
-                  : (person.textInfo?.age ?? '')
-              }
-              onChange={(e) => {
-                if (hasBirthYear) return;
+              age={hasBirthYear ? (computedAge ?? undefined) : person.textInfo?.age}
+              approx={hasBirthYear ? undefined : person.textInfo?.ageApprox}
+              onCommit={(parsed) =>
                 updatePerson(person.id, {
                   textInfo: {
                     ...person.textInfo,
-                    age: e.target.value ? Number(e.target.value) : undefined,
+                    age: parsed.age,
+                    ageApprox: parsed.approx,
                   },
-                });
-              }}
-              placeholder="45"
-              style={{
-                ...inputStyle,
-                background: hasBirthYear ? '#f2f2f7' : '#ffffff',
-                color: hasBirthYear ? '#86868b' : '#1d1d1f',
-              }}
+                })
+              }
             />
           </div>
         </div>
@@ -604,22 +597,6 @@ export default function Tab1Basic({ person }: Props) {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <span>{t('tab1.birthDate')}</span>
-            <label
-              style={tinyCheckLabel}
-              title={t('tab1.localYearTip')}
-            >
-              <input
-                type="checkbox"
-                checked={!!person.useLocalYear}
-                style={uniCheckboxStyle}
-                onChange={(e) =>
-                  updatePerson(person.id, {
-                    useLocalYear: e.target.checked,
-                  })
-                }
-              />
-              {t('tab1.localYear')}
-            </label>
             <label style={tinyCheckLabel}>
               <input
                 type="checkbox"
@@ -639,7 +616,7 @@ export default function Tab1Basic({ person }: Props) {
         <DateDropdowns
           value={person.birthDate}
           onChange={patchBirth}
-          useLocalYear={person.useLocalYear}
+          roc={yearDisplay === 'roc'}
         />
 
         {deceased && (
@@ -651,7 +628,7 @@ export default function Tab1Basic({ person }: Props) {
             <DateDropdowns
               value={person.deathDate}
               onChange={patchDeath}
-              useLocalYear={person.useLocalYear}
+              roc={yearDisplay === 'roc'}
             />
           </div>
         )}
@@ -1259,32 +1236,103 @@ function IncomeInput({
   );
 }
 
+/** 年齡輸入框:輸入中保留使用者打的字,失焦 / Enter 才解析寫入(40幾、40+、約45、? 都收;約45 顯示 45+)。
+ *  看不懂就紅框 + 提示,不寫入。有出生年時唯讀,顯示自動算出的歲數。 */
+function AgeInput({
+  age,
+  approx,
+  readOnly,
+  onCommit,
+}: {
+  age?: number;
+  approx?: AgeApprox;
+  readOnly: boolean;
+  onCommit: (parsed: { age?: number; approx?: AgeApprox }) => void;
+}) {
+  const t = useT();
+  const shown = formatAgeLabel(age, approx);
+  // draft = null 表示沒在編輯,直接顯示資料裡的值
+  const [draft, setDraft] = useState<string | null>(null);
+  const [bad, setBad] = useState(false);
+
+  const commit = () => {
+    if (draft === null) return;
+    const parsed = parseAgeInput(draft);
+    if (!parsed) {
+      setBad(true);
+      return;
+    }
+    setBad(false);
+    setDraft(null);
+    if (formatAgeLabel(parsed.age, parsed.approx) !== shown) onCommit(parsed);
+  };
+
+  return (
+    <>
+      <input
+        type="text"
+        inputMode="text"
+        readOnly={readOnly}
+        value={readOnly ? shown : (draft ?? shown)}
+        onChange={(e) => {
+          setDraft(e.target.value);
+          setBad(false);
+        }}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commit();
+          } else if (e.key === 'Escape' && draft !== null) {
+            e.stopPropagation();
+            setDraft(null);
+            setBad(false);
+          }
+        }}
+        placeholder={t('tab1.agePlaceholder')}
+        aria-invalid={bad}
+        style={{
+          ...inputStyle,
+          background: readOnly ? '#f2f2f7' : '#ffffff',
+          color: readOnly ? '#86868b' : '#1d1d1f',
+          ...(bad ? { borderColor: '#d70015', outline: 'none' } : {}),
+        }}
+      />
+      {bad && (
+        <div style={{ fontSize: 10.5, color: '#d70015', marginTop: 2 }}>
+          {t('tab1.ageBad')}
+        </div>
+      )}
+    </>
+  );
+}
+
 // 民國紀元 offset(西元 1912 = 民國 1)
 const ROC_OFFSET = 1911;
 
 function DateDropdowns({
   value,
   onChange,
-  useLocalYear,
+  roc,
 }: {
   value?: PartialDate;
   onChange: (d: PartialDate) => void;
-  useLocalYear?: boolean;
+  roc?: boolean;
 }) {
   const t = useT();
   const currentYear = new Date().getFullYear();
   // 內部永遠存西元 — 此處只在「顯示」與「寫入」時轉換
   const toDisplay = (g: number | undefined) =>
-    g === undefined ? undefined : useLocalYear ? g - ROC_OFFSET : g;
+    g === undefined ? undefined : roc ? g - ROC_OFFSET : g;
   const toStored = (display: number | undefined) =>
     display === undefined
       ? undefined
-      : useLocalYear
+      : roc
         ? display + ROC_OFFSET
         : display;
 
   const years: number[] = [];
-  if (useLocalYear) {
+  if (roc) {
     // 民國 1 ~ 現在民國年(2026 → 115)
     const currentROC = currentYear - ROC_OFFSET;
     for (let y = currentROC; y >= 1; y--) years.push(y);
@@ -1311,7 +1359,7 @@ function DateDropdowns({
         onChange={(e) => setField('year', e.target.value)}
         style={{ ...selectStyle, flex: 1.2 }}
       >
-        <option value="">{useLocalYear ? t('tab1.rocYear') : t('tab1.year')}</option>
+        <option value="">{roc ? t('tab1.rocYear') : t('tab1.year')}</option>
         {years.map((y) => (
           <option key={y} value={y}>
             {y}

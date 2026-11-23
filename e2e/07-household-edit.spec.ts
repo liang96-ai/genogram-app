@@ -14,7 +14,7 @@ test('⑭ 同住圈:雙擊邊線進編輯,拖邊把手後形狀固定', async ({
   await expect
     .poll(async () => ((await readCaseByName(app, 'E2E 同住圈編輯'))!.households ?? []).length, { timeout: 5000 })
     .toBe(1);
-  const hit = app.locator('g[data-hh-id] polygon').nth(1); // 第二個 polygon 是命中框
+  const hit = app.locator('g[data-hh-id] path').nth(1); // 第二個 path 是命中框(同住圈畫圓角路徑)
   const box = await hit.boundingBox();
   expect(box).toBeTruthy();
   // 雙擊邊線 → 編輯模式,出現邊把手(rect)。命中框只有邊線吃事件,直接對它發 dblclick 最穩

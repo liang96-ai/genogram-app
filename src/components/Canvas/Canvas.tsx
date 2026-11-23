@@ -33,6 +33,9 @@ import { resolveArrowDrop, type ArrowDir } from '../../services/arrowDrop';
 import TwinDialog from './TwinDialog';
 import { useT } from '../../i18n';
 import { marriageOrderBadges } from '../../services/marriageOrder';
+import { appliedOffset, circlesToCarry, type CarriedCircles } from '../../services/groupMove';
+import { wheelPanDelta, zoomAtPoint } from '../../services/viewMath';
+import { appendStrokePoint, isClosedStroke, strokePreviewPath, strokeToZone } from '../../services/penShape';
 
 type DragState =
   | {
@@ -42,6 +45,8 @@ type DragState =
       startY: number;
       origPositions: { id: string; x: number; y: number }[];
       origUnitPositions: { id: string; x: number; y: number }[];
+      /** 群組拖曳時跟著走的圈(原始頂點) */
+      carried: CarriedCircles;
       pointerId: number;
       moved: boolean;
     }
@@ -184,6 +189,7 @@ export default function Canvas() {
   const clearSelection = useGenogramStore((s) => s.clearSelection);
   const movePerson = useGenogramStore((s) => s.movePerson);
   const commitMoveHistory = useGenogramStore((s) => s.commitMoveHistory);
+  const placeCarriedCircles = useGenogramStore((s) => s.placeCarriedCircles);
   const cycleShape = useGenogramStore((s) => s.cycleShape);
   const removePersons = useGenogramStore((s) => s.removePersons);
   const removeLine = useGenogramStore((s) => s.removeLine);
@@ -414,6 +420,8 @@ export default function Canvas() {
 
   // 畫筆繪製中的 path(即時預覽用)
   const [drawPath, setDrawPath] = useState<{ x: number; y: number }[]>([]);
+  // 同一份路徑放 ref:放開時直接讀,不在 setState 裡做新增(StrictMode 會跑兩次)
+  const drawPathRef = useRef<{ x: number; y: number }[]>([]);
   const drawPointerIdRef = useRef<number | null>(null);
 
   // Tab2 關係線 pending mode(點按鈕 → 等使用者點下一人完成)
@@ -449,6 +457,7 @@ export default function Canvas() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         drawPointerIdRef.current = null;
+        drawPathRef.current = [];
         setDrawPath([]);
         setDrawMode(false);
       }
@@ -489,12 +498,6 @@ export default function Canvas() {
     return () => window.removeEventListener('keydown', onKey);
   }, [pendingMember, setPendingMember]);
 
-  // 吸附到人物所在 row/column(跟婚姻線同一軌道)
-  const snapMidline = (p: { x: number; y: number }) => ({
-    x: Math.round(p.x / GRID_SIZE) * GRID_SIZE,
-    y: Math.round(p.y / GRID_SIZE) * GRID_SIZE,
-  });
-
   // ==================== Pan / Zoom ====================
   const viewPan = useGenogramStore((s) => s.viewPan);
   const viewZoom = useGenogramStore((s) => s.viewZoom);
@@ -528,27 +531,59 @@ export default function Canvas() {
     };
   }, []);
 
-  // 滾輪縮放（以游標為中心）
+  // 滾輪/觸控板(Figma 式):一般滾動 = 平移畫面;⌘/Ctrl + 滾輪 = 以游標為中心縮放。
+  // Chrome/Edge/Firefox 的觸控板捏合會送 ctrlKey=true 的 wheel,所以捏合自然是縮放
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const rect = svg.getBoundingClientRect();
-      const screenX = e.clientX - rect.left;
-      const screenY = e.clientY - rect.top;
       const state = useGenogramStore.getState();
       const pan = state.viewPan;
       const zoom = state.viewZoom;
-      const svgX = (screenX - pan.x) / zoom;
-      const svgY = (screenY - pan.y) / zoom;
-      // trackpad 可能送很小的 deltaY,用 exp 讓手感一致
-      const factor = Math.exp(-e.deltaY * 0.002);
-      const newZoom = clampZoom(zoom * factor);
+      if (e.ctrlKey || e.metaKey) {
+        // Safari 捏合期間若也送 ctrl+wheel,交給 gesture 事件處理,避免縮放兩次
+        if (gestureActive) return;
+        const screenX = e.clientX - rect.left;
+        const screenY = e.clientY - rect.top;
+        // trackpad 可能送很小的 deltaY,用 exp 讓手感一致
+        const factor = Math.exp(-e.deltaY * 0.002);
+        const newZoom = clampZoom(zoom * factor);
+        if (newZoom === zoom) return;
+        state.setView(zoomAtPoint(pan, zoom, newZoom, screenX, screenY), newZoom);
+        return;
+      }
+      const { dx, dy } = wheelPanDelta(e, rect.height);
+      if (dx === 0 && dy === 0) return;
+      state.setViewPan(pan.x - dx, pan.y - dy);
+    };
+    // Safari(Mac 觸控板、iPad 外接觸控板)的捏合不送 wheel,而是 WebKit 專屬的 gesture 事件
+    type WebKitGestureEvent = Event & { scale: number; clientX: number; clientY: number };
+    let gestureStartZoom = 1;
+    let gestureActive = false;
+    const onGestureEnd = () => {
+      gestureActive = false;
+    };
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      gestureActive = true;
+      gestureStartZoom = useGenogramStore.getState().viewZoom;
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      // 觸控螢幕的雙指捏合由下方 touch 事件處理,這裡不重複縮放
+      if (pinchPrevDistance !== 0) return;
+      const ge = e as WebKitGestureEvent;
+      const rect = svg.getBoundingClientRect();
+      const state = useGenogramStore.getState();
+      const zoom = state.viewZoom;
+      const newZoom = clampZoom(gestureStartZoom * ge.scale);
       if (newZoom === zoom) return;
-      const newPanX = screenX - svgX * newZoom;
-      const newPanY = screenY - svgY * newZoom;
-      state.setView({ x: newPanX, y: newPanY }, newZoom);
+      state.setView(
+        zoomAtPoint(state.viewPan, zoom, newZoom, ge.clientX - rect.left, ge.clientY - rect.top),
+        newZoom,
+      );
     };
     svg.addEventListener('wheel', onWheel, { passive: false });
 
@@ -601,9 +636,15 @@ export default function Canvas() {
     svg.addEventListener('touchstart', onTouchStart, { passive: false });
     svg.addEventListener('touchmove', onTouchMove, { passive: false });
     svg.addEventListener('touchend', onTouchEnd);
+    svg.addEventListener('gesturestart', onGestureStart);
+    svg.addEventListener('gesturechange', onGestureChange);
+    svg.addEventListener('gestureend', onGestureEnd);
 
     return () => {
       svg.removeEventListener('wheel', onWheel);
+      svg.removeEventListener('gesturestart', onGestureStart);
+      svg.removeEventListener('gesturechange', onGestureChange);
+      svg.removeEventListener('gestureend', onGestureEnd);
       svg.removeEventListener('touchstart', onTouchStart);
       svg.removeEventListener('touchmove', onTouchMove);
       svg.removeEventListener('touchend', onTouchEnd);
@@ -1301,6 +1342,11 @@ export default function Canvas() {
       startY: local.y,
       origPositions,
       origUnitPositions,
+      carried: circlesToCarry(
+        currentCase,
+        origPositions.map((o) => o.id),
+        origUnitPositions.map((o) => o.id),
+      ),
       pointerId: e.pointerId,
       moved: false,
     };
@@ -1365,9 +1411,9 @@ export default function Canvas() {
       e.preventDefault();
       e.stopPropagation();
       const local = toSvgPoint(e.clientX, e.clientY);
-      const start = snapMidline(local);
       drawPointerIdRef.current = e.pointerId;
-      setDrawPath([start]);
+      drawPathRef.current = [local];
+      setDrawPath([local]);
       (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
       return;
     }
@@ -1406,39 +1452,14 @@ export default function Canvas() {
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
-    // 畫筆模式:延伸路徑
+    // 畫筆模式:跟著手走(不吸附),放開後才整理成直角圈
     if (drawMode && drawPointerIdRef.current === e.pointerId) {
       const local = toSvgPoint(e.clientX, e.clientY);
-      const cur = snapMidline(local);
-      setDrawPath((path) => {
-        const last = path[path.length - 1];
-        if (!last) return [cur];
-        if (cur.x === last.x && cur.y === last.y) return path;
-        // 回頭:若 cur 已在路徑上(中間點)→ 截短到該點(撤銷)
-        // 注意:回到「起點」(idx=0) 不該撤銷,那是使用者要封閉多邊形的意圖
-        const idx = path.findIndex((p) => p.x === cur.x && p.y === cur.y);
-        if (idx > 0 && idx < path.length - 1) {
-          return path.slice(0, idx + 1);
-        }
-        // 同軸:若跟前一段同方向 → 替換最後一點
-        if (cur.x === last.x || cur.y === last.y) {
-          const prev = path[path.length - 2];
-          if (
-            prev &&
-            ((prev.x === last.x && last.x === cur.x) ||
-              (prev.y === last.y && last.y === cur.y))
-          ) {
-            return [...path.slice(0, -1), cur];
-          }
-          return [...path, cur];
-        }
-        // 對角:插一個 L 型轉角(跟著主要移動方向)
-        const corner =
-          Math.abs(cur.x - last.x) > Math.abs(cur.y - last.y)
-            ? { x: cur.x, y: last.y }
-            : { x: last.x, y: cur.y };
-        return [...path, corner, cur];
-      });
+      const next = appendStrokePoint(drawPathRef.current, local, 4 / viewZoom);
+      if (next !== drawPathRef.current) {
+        drawPathRef.current = next;
+        setDrawPath(next);
+      }
       return;
     }
 
@@ -1465,6 +1486,7 @@ export default function Canvas() {
         d.origUnitPositions.forEach((op) => {
           moveNetworkUnit(op.id, op.x + dx, op.y + dy);
         });
+        placeCarriedCircles(d.carried, dx, dy);
       }
     } else if (d.mode === 'marquee') {
       d.currentX = local.x;
@@ -1479,27 +1501,19 @@ export default function Canvas() {
   };
 
   const onPointerUp = (e: React.PointerEvent) => {
-    // 畫筆模式:檢查是否封閉
+    // 畫筆模式:頭尾夠近 → 整理成直角圈(吸附格線),外觀跟同住圈一樣是圓角
     if (drawMode && drawPointerIdRef.current === e.pointerId) {
       drawPointerIdRef.current = null;
-      setDrawPath((path) => {
-        if (path.length >= 3) {
-          const first = path[0];
-          const last = path[path.length - 1];
-          const dist = Math.hypot(last.x - first.x, last.y - first.y);
-          // 接近起點(<= 3 格 ≈ 180px)→ 封閉,寬鬆容忍
-          if (dist <= GRID_SIZE * 3) {
-            // 若最後一點跟起點不同軸 → 補一個 L 直角轉角,避免斜邊
-            const finalPath =
-              last.x !== first.x && last.y !== first.y
-                ? [...path, { x: last.x, y: first.y }]
-                : path;
-            addEcosystem(finalPath);
-            setDrawMode(false);
-          }
+      const path = drawPathRef.current;
+      drawPathRef.current = [];
+      setDrawPath([]);
+      if (isClosedStroke(path, GRID_SIZE)) {
+        const zone = strokeToZone(path, GRID_SIZE);
+        if (zone.length >= 3) {
+          addEcosystem(zone);
+          setDrawMode(false);
         }
-        return [];
-      });
+      }
       return;
     }
 
@@ -1531,6 +1545,15 @@ export default function Canvas() {
             );
           }
         });
+        // 圈跟著套用 snap 後的實際位移量
+        placeCarriedCircles(
+          d.carried,
+          ...appliedOffset(
+            useGenogramStore.getState().currentCase,
+            d.origPositions,
+            d.origUnitPositions,
+          ),
+        );
         // Step 2: 若任何被拖的人重疊別人或壓到線 → 整組回原位
         const movedIds = d.origPositions.map((o) => o.id);
         const movedUnitIds = d.origUnitPositions.map((o) => o.id);
@@ -1569,6 +1592,7 @@ export default function Canvas() {
             d.origUnitPositions.forEach((op) => {
               moveNetworkUnit(op.id, op.x, op.y);
             });
+            placeCarriedCircles(d.carried, 0, 0);
           }
         }
         // 一個拖曳手勢 = 一格復原(#123):用「按下時快照」補記 history。
@@ -1827,12 +1851,13 @@ export default function Canvas() {
       {/* 畫筆即時預覽 */}
       {drawMode && drawPath.length > 0 && (
         <>
-          <polyline
-            points={drawPath.map((p) => `${p.x},${p.y}`).join(' ')}
+          <path
+            d={strokePreviewPath(drawPath)}
             fill="none"
             stroke="#007aff"
             strokeWidth={2}
-            strokeDasharray="4 3"
+            strokeLinecap="round"
+            strokeLinejoin="round"
             style={{ pointerEvents: 'none' }}
           />
           {/* 起點標記 */}
@@ -2045,6 +2070,13 @@ export default function Canvas() {
                   x: p.position.x,
                   y: p.position.y,
                 }));
+              const carried = circlesToCarry(
+                currentCase,
+                origPersonPositions.map((o) => o.id),
+                origUnitPositions.map((o) => o.id),
+              );
+              // 拖曳前快照:放手時整次拖曳(含圈)補記一格復原
+              const beforeCase = useGenogramStore.getState().currentCase;
               const startClientX = e.clientX;
               const startClientY = e.clientY;
               const pointerId = e.pointerId;
@@ -2058,6 +2090,7 @@ export default function Canvas() {
                 origPersonPositions.forEach((op) => {
                   movePerson(op.id, op.x + dx, op.y + dy);
                 });
+                placeCarriedCircles(carried, dx, dy);
               };
               const onUp = (ev: PointerEvent) => {
                 if (ev.pointerId !== pointerId) return;
@@ -2089,6 +2122,14 @@ export default function Canvas() {
                     );
                   }
                 });
+                placeCarriedCircles(
+                  carried,
+                  ...appliedOffset(
+                    useGenogramStore.getState().currentCase,
+                    origPersonPositions,
+                    origUnitPositions,
+                  ),
+                );
                 // Step 2: 碰撞 → 整組回原位(用 raw origPos,與 person drag 一致)
                 const latest2 = useGenogramStore.getState().currentCase;
                 if (!latest2) return;
@@ -2128,6 +2169,16 @@ export default function Canvas() {
                   origPersonPositions.forEach((op) => {
                     movePerson(op.id, op.x, op.y);
                   });
+                  placeCarriedCircles(carried, 0, 0);
+                }
+                // 位置真的變了才記一格復原(被碰撞退回或只是點一下 → 不記)
+                const [offX, offY] = appliedOffset(
+                  useGenogramStore.getState().currentCase,
+                  origPersonPositions,
+                  origUnitPositions,
+                );
+                if (beforeCase && (offX !== 0 || offY !== 0)) {
+                  commitMoveHistory(beforeCase);
                 }
               };
               document.addEventListener('pointermove', onMove);

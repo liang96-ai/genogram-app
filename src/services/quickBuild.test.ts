@@ -104,6 +104,25 @@ describe('parseQuickLine — 屬性', () => {
     expect(parseQuickLine('爸爸 999', 0).notes).toContain('999');
   });
 
+  it('年齡:40幾 / 約45 / 45左右 帶約略標記,? 與中文數字不當年齡', () => {
+    const a = parseQuickLine('媽媽 40幾', 0);
+    expect([a.age, a.ageApprox]).toEqual([40, 'plus']);
+    const b = parseQuickLine('媽媽 約45', 0);
+    expect([b.age, b.ageApprox]).toEqual([45, 'plus']);
+    const c = parseQuickLine('媽媽 45左右', 0);
+    expect([c.age, c.ageApprox]).toEqual([45, 'plus']);
+    expect(parseQuickLine('媽媽 58', 0).ageApprox).toBeUndefined();
+    expect(parseQuickLine('媽媽 ?', 0).age).toBeUndefined();
+    expect(parseQuickLine('媽媽 四十', 0).age).toBeUndefined();
+  });
+
+  it('歿 + 40幾:當享年,不帶約略標記', () => {
+    const p = parseQuickLine('爺爺 歿 80幾', 0);
+    expect(p.lifeSpan).toBe(80);
+    expect(p.age).toBeUndefined();
+    expect(p.ageApprox).toBeUndefined();
+  });
+
   it('電話:手機 / 市話(含連字號),且不會被誤判成年齡', () => {
     expect(parseQuickLine('爸爸 0912345678', 0).phones).toEqual(['0912345678']);
     expect(parseQuickLine('爸爸 02-12345678', 0).phones).toEqual(['0212345678']);

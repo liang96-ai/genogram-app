@@ -13,6 +13,7 @@ import { useGenogramStore } from '../../store/genogramStore';
 import { useT } from '../../i18n';
 import { SYMBOLS } from '../Gallery/symbolData';
 import Icon from '../ui/Icon';
+import { MARRIAGE_SUBTYPES } from '../../services/relationKinds';
 // LineProperties 已不再嵌入 Tab2 — 線條屬性都在畫布上直接編輯
 // (點兩下改備注、Tab2 關係按鈕改類型、× 按鈕刪線)
 
@@ -106,6 +107,47 @@ const SUGGESTIONS = [
   '職場',
 ];
 
+// 序號/標號列:第一顆=清除(自動/無),其後 1–8;目前值高亮。觸控目標 ≥32px。
+function OrderRow({
+  label,
+  noneLabel,
+  value,
+  onPick,
+}: {
+  label: string;
+  noneLabel: string;
+  value: number | undefined;
+  onPick: (n: number | undefined) => void;
+}) {
+  const btn = (active: boolean, wide: boolean): React.CSSProperties => ({
+    minWidth: wide ? 48 : 32,
+    height: 32,
+    padding: '0 6px',
+    background: active ? '#e8f1ff' : '#ffffff',
+    border: active ? '2px solid #007aff' : '1px solid #d2d2d7',
+    borderRadius: 4,
+    cursor: 'pointer',
+    fontSize: 12,
+    boxSizing: 'border-box',
+    flexShrink: 0,
+  });
+  return (
+    <div style={{ marginTop: 8 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 4 }}>
+        <span style={{ fontSize: 10, color: '#86868b', padding: '0 2px', whiteSpace: 'nowrap' }}>{label}</span>
+        <button onClick={() => onPick(undefined)} style={btn(value == null, true)}>
+          {noneLabel}
+        </button>
+        {[1, 2, 3, 4, 5, 6, 7, 8].map((n) => (
+          <button key={n} onClick={() => onPick(n)} style={btn(value === n, false)}>
+            {n}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function normalize(s: string): string {
   return s
     .toLowerCase()
@@ -142,6 +184,7 @@ export default function Tab2Network({ person, lineTarget }: Props) {
   const setPendingMember = useGenogramStore((s) => s.setPendingMember);
   const pendingMember = useGenogramStore((s) => s.pendingMember);
   const updateLine = useGenogramStore((s) => s.updateLine);
+  const pickLineOrder = useGenogramStore((s) => s.pickLineOrder);
   const toggleAllRelationLinesPrivate = useGenogramStore(
     (s) => s.toggleAllRelationLinesPrivate,
   );
@@ -155,6 +198,9 @@ export default function Tab2Network({ person, lineTarget }: Props) {
   const tab2ShowRelation = useGenogramStore((s) => s.tab2ShowRelation);
   const setTab2ShowMarriage = useGenogramStore((s) => s.setTab2ShowMarriage);
   const setTab2ShowRelation = useGenogramStore((s) => s.setTab2ShowRelation);
+  // 選中的是婚姻線 → 顯示序號列(撞號時其他段自動往後推,見 pickMarriageOrder)
+  const marriageSelected =
+    !!lineTarget && lineTarget.category === 'member' && MARRIAGE_SUBTYPES.has(lineTarget.subType);
   // 偵測「目前選的是 member line 嗎?」— 用來擋 pendingRelation 觸發
   // (Inspector 已把 member line 的 lineTarget 過濾成 null,但避免使用者
   //  手動切到 Tab2 後按按鈕,還是會冒出 pending banner)
@@ -422,6 +468,14 @@ export default function Tab2Network({ person, lineTarget }: Props) {
               );
             })}
           </div>
+          {marriageSelected && lineTarget && (
+            <OrderRow
+              label={t('tab2.marriageOrder')}
+              noneLabel={t('tab2.orderAuto')}
+              value={lineTarget.order}
+              onPick={(n) => pickLineOrder(lineTarget.id, n)}
+            />
+          )}
         </Section>
       )}
 
@@ -534,6 +588,14 @@ export default function Tab2Network({ person, lineTarget }: Props) {
             </div>
           ))}
         </div>
+        {lineTarget && lineTarget.category === 'relation' && (
+          <OrderRow
+            label={t('tab2.relationOrder')}
+            noneLabel={t('tab2.orderNone')}
+            value={lineTarget.order}
+            onPick={(n) => pickLineOrder(lineTarget.id, n)}
+          />
+        )}
       </Section>
       )}
       {/* /v1.1 tab2ShowRelation 條件結束 */}

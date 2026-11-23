@@ -169,6 +169,8 @@ export async function exportCanvasImage(
       // 線備注:font-size 11 的 text(只在線/婚姻線中段)— 直接清掉所有 fontSize 11 / fill #6e6e73 的 text
       // 1.6.1:線上的備註都帶 data-line-note,直接拿掉(下方舊規則保留當保險)
       cloned.querySelectorAll('[data-line-note]').forEach((t) => t.remove());
+      // 互動關係線上的標號數字也屬關係細節(婚姻序號不在此列,照留)
+      cloned.querySelectorAll('[data-relation-order]').forEach((t) => t.remove());
       cloned.querySelectorAll('text').forEach((t) => {
         const fs = t.getAttribute('font-size');
         const fill = t.getAttribute('fill');

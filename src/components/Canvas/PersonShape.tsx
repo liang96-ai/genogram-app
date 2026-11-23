@@ -11,6 +11,7 @@ import {
   type PrivacyField,
 } from '../../store/genogramStore';
 import { useT } from '../../i18n';
+import { formatAgeLabel } from '../../services/ageInput';
 import {
   layoutUnitLabel,
   UNIT_H,
@@ -105,10 +106,10 @@ function truncateToWidth(
 // 民國:民115 — 加「民」字前綴避免跟西元混淆
 function formatYearLabel(
   year: number | undefined,
-  useLocalYear: boolean | undefined,
+  roc: boolean | undefined,
 ): string {
   if (!year) return '';
-  if (useLocalYear) {
+  if (roc) {
     return `民${year - 1911}`;
   }
   const y = year % 100;
@@ -144,6 +145,7 @@ export default function PersonShape({
   const privacyEnabled = useGenogramStore((s) => s.privacyEnabled);
   const privateFields = useGenogramStore((s) => s.privateFields);
   const probandStyle = useGenogramStore((s) => s.probandStyle);
+  const yearDisplay = useGenogramStore((s) => s.yearDisplay);
   // 案主傳統樣式:整塊黑色填滿(取代雙紅匡)
   const isTraditionalProband =
     !!person.isProband && probandStyle === 'traditional';
@@ -190,11 +192,12 @@ export default function PersonShape({
             ? 'circle'
             : person.shape;
 
-  const ageOrLifespan: number | null = hasBirth
-    ? computeAge(person.birthDate, person.deathDate)
+  // 有出生年 → 自動算;過世 → 享年(純數字);其餘用手填年齡(可能帶 40+ / ?)
+  const ageText: string = hasBirth
+    ? formatAgeLabel(computeAge(person.birthDate, person.deathDate))
     : isDead
-      ? (person.textInfo?.lifeSpan ?? person.textInfo?.age ?? null)
-      : (person.textInfo?.age ?? null);
+      ? formatAgeLabel(person.textInfo?.lifeSpan ?? person.textInfo?.age)
+      : formatAgeLabel(person.textInfo?.age, person.textInfo?.ageApprox);
 
   const renderBasic = (shape: BasicShape) => {
     switch (shape) {
@@ -477,17 +480,17 @@ export default function PersonShape({
   const centerFontSize = 17;
 
   const showCenterText =
-    ageOrLifespan != null && (!isDead || hasDeath) && showField('age');
+    ageText !== '' && (!isDead || hasDeath) && showField('age');
 
   const birthLabel =
     hasBirth && showField('birthYear')
       ? isDead
-        ? formatYearLabel(person.birthDate?.year, person.useLocalYear)
-        : `${formatYearLabel(person.birthDate?.year, person.useLocalYear)}-`
+        ? formatYearLabel(person.birthDate?.year, yearDisplay === 'roc')
+        : `${formatYearLabel(person.birthDate?.year, yearDisplay === 'roc')}-`
       : '';
   const deathLabel =
     hasDeath && showField('deathYear')
-      ? formatYearLabel(person.deathDate?.year, person.useLocalYear)
+      ? formatYearLabel(person.deathDate?.year, yearDisplay === 'roc')
       : '';
 
   // 形狀上方:居住地置左、收入置右(分兩端對齊)
@@ -798,7 +801,7 @@ export default function PersonShape({
           paintOrder="stroke"
           style={{ userSelect: 'none', pointerEvents: 'none' }}
         >
-          {ageOrLifespan}
+          {ageText}
         </text>
       )}
 

@@ -1,8 +1,10 @@
 // 「圈」的共用元件(1.5.0):生態圈與同住圈同一套手勢 ——
 //   點邊線選取、拖整圈、雙擊進編輯(邊把手推拉 / 頂點拖曳)、雙擊標籤改名、選取後 × 刪除。
 // 差別只在顏色、虛線樣式、標籤前綴,以及同住圈在「自動包住成員」時不能整圈拖。
+// 同住圈另外有圓角(cornerRadius);生態圈維持直角。
 import { useState } from 'react';
 import { useT } from '../../i18n';
+import { roundedPolygonPath } from '../../services/householdShape';
 
 export type ZonePoint = { x: number; y: number };
 
@@ -36,6 +38,10 @@ export type ZonePolygonProps = {
   onReset?: () => void;
   /** 有值時,選取後再多一顆開關(同住圈:輪住,1.6.1) */
   toggle?: { text: string; title: string; active: boolean; onToggle: () => void };
+  /** 有值時轉角畫成圓弧(同住圈);外框、填色、命中框都用同一條圓角路徑,把手仍在原頂點 */
+  cornerRadius?: number;
+  /** 標籤位置(標籤文字的基線);沒給就放在最高點上方 */
+  labelAt?: { x: number; y: number };
 };
 
 export default function ZonePolygon(p: ZonePolygonProps) {
@@ -45,11 +51,15 @@ export default function ZonePolygon(p: ZonePolygonProps) {
   const pts = p.points;
   if (pts.length < 3) return null;
   const svgPoints = pts.map((q) => `${q.x},${q.y}`).join(' ');
+  const roundedD = p.cornerRadius ? roundedPolygonPath(pts, p.cornerRadius) : null;
+  // 外框與命中框共用:有圓角畫 path,否則 polygon
+  const outline = (props: React.SVGProps<SVGPathElement> & React.SVGProps<SVGPolygonElement>) =>
+    roundedD ? <path d={roundedD} {...props} /> : <polygon points={svgPoints} {...props} />;
   // 標籤位置:頂邊中央(找最高點)
   const minY = Math.min(...pts.map((q) => q.y));
   const topPts = pts.filter((q) => q.y === minY);
-  const labelX = topPts.reduce((s, q) => s + q.x, 0) / Math.max(1, topPts.length);
-  const labelY = minY - 10;
+  const labelX = p.labelAt?.x ?? topPts.reduce((s, q) => s + q.x, 0) / Math.max(1, topPts.length);
+  const labelY = p.labelAt?.y ?? minY - 10;
   const attrs = { [p.dataAttr]: p.id } as Record<string, string>;
   const shownLabel =
     p.label && p.labelSuffix ? `${p.label}・${p.labelSuffix}` : p.label || p.labelSuffix;
@@ -61,38 +71,36 @@ export default function ZonePolygon(p: ZonePolygonProps) {
   return (
     <g {...attrs}>
       {/* 虛線外框:一律不吃事件(圈內的人物 / 背景照常可點) */}
-      <polygon
-        points={svgPoints}
-        fill={p.fill}
-        stroke={p.color}
-        strokeWidth={p.selected ? 2.5 : 1.5}
-        strokeDasharray={p.selected ? undefined : p.dash}
-        strokeLinecap={p.lineCap}
-        strokeLinejoin="round"
-        opacity={p.selected ? 0.95 : 0.6}
-        style={{ pointerEvents: 'none' }}
-      />
+      {outline({
+        fill: p.fill,
+        stroke: p.color,
+        strokeWidth: p.selected ? 2.5 : 1.5,
+        strokeDasharray: p.selected ? undefined : p.dash,
+        strokeLinecap: p.lineCap,
+        strokeLinejoin: 'round',
+        opacity: p.selected ? 0.95 : 0.6,
+        style: { pointerEvents: 'none' },
+      })}
       {/* 命中框:只有邊線附近吃點擊,圈內維持穿透,不跟成員搶點擊 */}
-      <polygon
-        points={svgPoints}
-        fill="transparent"
-        stroke="transparent"
-        strokeWidth={12}
-        style={{
+      {outline({
+        fill: 'transparent',
+        stroke: 'transparent',
+        strokeWidth: 12,
+        style: {
           cursor: p.isEditing ? 'default' : p.canDrag ? 'grab' : 'pointer',
           pointerEvents: 'visibleStroke',
-        }}
-        onPointerDown={(e) => {
+        },
+        onPointerDown: (e) => {
           if (p.isEditing) return; // 編輯模式時不拖整圈
           e.stopPropagation();
           p.onSelect();
           if (p.canDrag) p.onStartDrag(e);
-        }}
-        onDoubleClick={(e) => {
+        },
+        onDoubleClick: (e) => {
           e.stopPropagation();
           p.onStartEdit();
-        }}
-      />
+        },
+      })}
       {/* 編輯模式:邊推拉 + 頂點拖曳 */}
       {p.isEditing && (
         <>

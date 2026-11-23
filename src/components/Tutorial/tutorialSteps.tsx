@@ -1302,6 +1302,8 @@ export const BASIC_STEPS_ZH: TutorialStep[] = [
           畫布其他重點:
           <br />
           • 空白處<Strong>拖框</Strong> = 圈選多人,批量拖動一起搬位置
+          <br />
+          • <Strong>滾輪或雙指滑動</Strong> = 移動畫面;<Strong>⌘/Ctrl + 滾輪或雙指捏合</Strong> = 縮放
         </P>
         <p style={{ margin: '6px 0 4px', fontSize: 13, color: '#3a3a3c', lineHeight: 1.7 }}>
           箭頭也能<Strong>長按 0.25 秒後拖曳</Strong>:左右拖到別人 = 結婚;上拖到人或婚姻線 = 對方成為父母;下拖到人 = 對方成為子女。放在空白處就取消。
@@ -1601,6 +1603,8 @@ export const BASIC_STEPS_EN: TutorialStep[] = [
           Other canvas tips:
           <br />
           • <Strong>Drag-select</Strong> on empty area = pick multiple people and move them together
+          <br />
+          • <Strong>Scroll or two-finger swipe</Strong> = move the canvas; <Strong>⌘/Ctrl + scroll or pinch</Strong> = zoom
         </P>
         <p style={{ margin: '6px 0 4px', fontSize: 13, color: '#3a3a3c', lineHeight: 1.7 }}>
           Arrows can also be <Strong>long-pressed (0.25 s) and dragged</Strong>: left/right onto a person = marry; up onto a person or marriage line = they become the parent(s); down onto a person = they become a child. Drop on empty space to cancel.
