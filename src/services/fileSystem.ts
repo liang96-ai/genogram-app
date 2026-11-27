@@ -10,8 +10,23 @@
 import { db } from './database';
 import type { Genogram } from '../types/genogram';
 import { isSupportedSchemaVersion } from './schemaVersion';
+import {
+  LIST_TIMEOUT_MS,
+  MAX_CONSECUTIVE_TIMEOUTS,
+  READ_TIMEOUT_MS,
+  decideFolderWrite,
+  emptyFolderState,
+  readAllWithLimits,
+  recordRead,
+  recordScan,
+  recordWrite,
+  withTimeout,
+  type FolderRead,
+} from './folderGuard';
 
 let rootDirHandle: FileSystemDirectoryHandle | null = null;
+/** 這次啟動對資料夾裡各個案「知道多少」(1.7.1,見 folderGuard.ts);換資料夾就清空 */
+let folderState = emptyFolderState();
 /** 掃描時發現是新格式(2.x)的個案:這台的舊版 App 讀不懂,也不可以把 1.0 版寫回去覆蓋它 */
 const unsupportedInFolder = new Set<string>();
 
@@ -45,6 +60,7 @@ export async function selectRootFolder(): Promise<
     )) as FileSystemDirectoryHandle;
     rootDirHandle = handle;
     unsupportedInFolder.clear(); // 換了資料夾,舊資料夾掃到的「新格式檔」紀錄不再適用
+    folderState = emptyFolderState();
     await db.settings.put({ key: 'rootDirHandle', value: handle });
     return handle;
   } catch (err) {
@@ -60,9 +76,10 @@ export function getRootFolderName(): string | null {
 }
 
 /** App 啟動時嘗試載回上次選的資料夾 */
-export async function loadRootDirHandle(): Promise<
-  FileSystemDirectoryHandle | null
-> {
+export async function loadRootDirHandle(opts?: {
+  /** 呼叫端已經不等了(逾時)→ 晚到的結果不要套用,免得在沒掃描的情況下開始寫資料夾 */
+  isCancelled?: () => boolean;
+}): Promise<FileSystemDirectoryHandle | null> {
   if (!isFileSystemAccessSupported()) return null;
   try {
     const rec = await db.settings.get('rootDirHandle');
@@ -77,6 +94,7 @@ export async function loadRootDirHandle(): Promise<
       // @ts-expect-error queryPermission 不在標準 type
       const perm = await handle.queryPermission({ mode: 'readwrite' });
       if (perm === 'granted') {
+        if (opts?.isCancelled?.()) return null;
         rootDirHandle = handle;
         return handle;
       }
@@ -189,13 +207,50 @@ export async function deleteAttachmentFile(
 //
 
 /** 寫入個案 JSON 到 case_<id>/case.json — write-through 用 */
-export async function writeCaseJson(g: Genogram): Promise<boolean> {
-  if (!rootDirHandle) return false;
+export type FolderWriteOpts = {
+  /** 這次編輯的起點(開檔當下的修改時間);沒給就用 g 自己的修改時間 */
+  baseAt?: string;
+  /** 使用者已經決定用這台的版本(或採用過資料夾版本)→ 不再比對 */
+  force?: boolean;
+};
+
+/** 寫 case.json。成功 true;失敗或資料夾裡有較新版本都回 false(呼叫端多半只需要知道有沒有寫成) */
+export async function writeCaseJson(g: Genogram, opts?: FolderWriteOpts): Promise<boolean> {
+  return (await writeCaseJsonChecked(g, opts)) === 'ok';
+}
+
+/**
+ * 寫 case.json,並遵守「不覆蓋較新版本」(1.7.1,folderGuard.ts):
+ *   'ok'       寫好了
+ *   'conflict' 資料夾那份比這次編輯的起點新 → 沒寫,呼叫端要問使用者
+ *   'failed'   沒寫成(沒資料夾、沒權限、讀不到資料夾那份、寫入出錯)
+ */
+export async function writeCaseJsonChecked(
+  g: Genogram,
+  opts?: FolderWriteOpts,
+): Promise<'ok' | 'failed' | 'conflict'> {
+  if (!rootDirHandle) return 'failed';
   if (unsupportedInFolder.has(g.id)) {
     console.warn(`refuse to overwrite newer-format case.json: ${g.id}`);
-    return false; // 回 false → 資料夾備份黃燈,使用者看得到這個個案沒被備份
+    return 'failed'; // 回 false → 資料夾備份黃燈,使用者看得到這個個案沒被備份
   }
-  if (!(await ensureRootPermission())) return false;
+  if (!(await ensureRootPermission())) return 'failed';
+  if (!opts?.force) {
+    const baseAt = opts?.baseAt ?? g.lastModifiedAt;
+    let decision = decideFolderWrite(folderState, g.id, baseAt);
+    if (decision === 'read-first') {
+      // 掃描時沒讀到(逾時)或資料夾沒列完 → 寫之前先看一眼資料夾那份
+      const r = await withTimeout(readCaseFromFolder(g.id), READ_TIMEOUT_MS);
+      if (!r.ok || r.value.kind === 'error') {
+        console.warn(`folder copy not readable yet, skip writing: ${g.id}`);
+        return 'failed';
+      }
+      recordRead(folderState, g.id, r.value);
+      decision = decideFolderWrite(folderState, g.id, baseAt);
+    }
+    if (decision === 'conflict') return 'conflict';
+    if (unsupportedInFolder.has(g.id)) return 'failed'; // 剛補讀到的是新格式檔
+  }
   try {
     const caseDir = await rootDirHandle.getDirectoryHandle(`case_${g.id}`, {
       create: true,
@@ -208,11 +263,12 @@ export async function writeCaseJson(g: Genogram): Promise<boolean> {
       new Blob([JSON.stringify(g, null, 2)], { type: 'application/json' }),
     );
     await writable.close();
+    recordWrite(folderState, g.id, g.lastModifiedAt);
     void updateFolderIndex(); // 目錄檔跟著更新(fire-and-forget,失敗不影響備份本體)
-    return true;
+    return 'ok';
   } catch (err) {
     console.error('writeCaseJson failed:', err);
-    return false;
+    return 'failed';
   }
 }
 
@@ -247,59 +303,94 @@ async function updateFolderIndex(): Promise<void> {
   }
 }
 
-/** 讀取 case_<id>/case.json — 啟動時掃資料夾用 */
+/** 讀取 case_<id>/case.json — 啟動時掃資料夾用(壞檔、新格式、讀不到都回 null) */
 export async function readCaseJson(caseId: string): Promise<Genogram | null> {
-  if (!rootDirHandle) return null;
+  const r = await readCaseFromFolder(caseId);
+  return r.kind === 'found' ? r.case : null;
+}
+
+/** 讀取 case_<id>/case.json,並分清楚「沒有這個檔」「檔案壞了」「讀檔失敗」(1.7.1) */
+export async function readCaseFromFolder(caseId: string): Promise<FolderRead<Genogram>> {
+  if (!rootDirHandle) return { kind: 'error' };
+  let text: string;
   try {
     const caseDir = await rootDirHandle.getDirectoryHandle(`case_${caseId}`);
     const fileHandle = await caseDir.getFileHandle('case.json');
     const file = await fileHandle.getFile();
-    const text = await file.text();
+    text = await file.text();
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'NotFoundError') return { kind: 'missing' };
+    return { kind: 'error' };
+  }
+  try {
     const g = JSON.parse(text) as Genogram & { schemaVersion?: unknown };
     // 與匯入端同一條版本規則(docs/VERSIONING.md):未來 2.x 的 case.json 不能被舊版靜默救進 DB。
     // 現行 case.json 沒有 schemaVersion 欄位 → 視為 1.0。
     if (!isSupportedSchemaVersion(g.schemaVersion, { allowMissing: true })) {
       console.warn(`skip case.json with unsupported schemaVersion ${String(g.schemaVersion)}: ${caseId}`);
       unsupportedInFolder.add(caseId); // 讀不進來的,也不准被本機舊格式寫回蓋掉
-      return null;
+      return { kind: 'unreadable' };
     }
     unsupportedInFolder.delete(caseId);
-    return g;
+    return { kind: 'found', case: g, at: typeof g.lastModifiedAt === 'string' ? g.lastModifiedAt : undefined };
   } catch {
-    return null;
+    return { kind: 'unreadable' }; // 不是 JSON:跟以前一樣不救,之後可以被覆寫
   }
 }
 
 /** 列出資料夾裡所有個案 ID(掃 case_* 子資料夾) */
 export async function listCaseIdsInFolder(): Promise<string[]> {
-  if (!rootDirHandle) return [];
-  if (!(await ensureRootPermission())) return [];
-  const ids: string[] = [];
-  try {
-    for await (const [name, handle] of (
-      rootDirHandle as unknown as {
-        entries: () => AsyncIterable<[string, FileSystemHandle]>;
-      }
-    ).entries()) {
-      if (handle.kind !== 'directory') continue;
-      if (typeof name === 'string' && name.startsWith('case_')) {
-        ids.push(name.slice(5)); // 去掉 'case_' prefix
-      }
-    }
-  } catch (err) {
-    console.error('listCaseIdsInFolder failed:', err);
-  }
-  return ids;
+  return (await listCaseIdsLimited()).ids;
 }
 
-/** 列出資料夾裡所有個案的完整資料(掃 + 讀 case.json) */
+/** 列資料夾,最多等 LIST_TIMEOUT_MS;逾時或出錯就回傳已列到的,complete = false */
+async function listCaseIdsLimited(): Promise<{ ids: string[]; complete: boolean }> {
+  if (!rootDirHandle) return { ids: [], complete: true };
+  if (!(await ensureRootPermission())) return { ids: [], complete: true };
+  const dir = rootDirHandle;
+  const ids: string[] = [];
+  let complete = false;
+  const run = (async () => {
+    try {
+      for await (const [name, handle] of (
+        dir as unknown as {
+          entries: () => AsyncIterable<[string, FileSystemHandle]>;
+        }
+      ).entries()) {
+        if (handle.kind !== 'directory') continue;
+        if (typeof name === 'string' && name.startsWith('case_')) {
+          ids.push(name.slice(5)); // 去掉 'case_' prefix
+        }
+      }
+      complete = true;
+    } catch (err) {
+      console.error('listCaseIdsInFolder failed:', err);
+    }
+  })();
+  const r = await withTimeout(run, LIST_TIMEOUT_MS);
+  if (!r.ok) console.warn(`listing backup folder took over ${LIST_TIMEOUT_MS}ms; using ${ids.length} found so far`);
+  return { ids: [...ids], complete: r.ok && complete };
+}
+
+/**
+ * 列出資料夾裡所有個案的完整資料(掃 + 讀 case.json)。
+ * 1.7.1:每個檔最多等 READ_TIMEOUT_MS,連續 MAX_CONSECUTIVE_TIMEOUTS 個讀不到就停;
+ * 沒讀到的不會出現在回傳裡,之後要寫回它之前會先補讀(writeCaseJsonChecked)。
+ */
 export async function loadAllCasesFromFolder(): Promise<Genogram[]> {
-  const ids = await listCaseIdsInFolder();
-  const cases: Genogram[] = [];
-  for (const id of ids) {
-    const g = await readCaseJson(id);
-    if (g) cases.push(g);
+  const scanState = folderState; // 掃描途中換了資料夾 → 結果屬於舊資料夾,不記也不回傳
+  const { ids, complete } = await listCaseIdsLimited();
+  const { results, unread } = await readAllWithLimits(ids, readCaseFromFolder, {
+    perItemMs: READ_TIMEOUT_MS,
+    maxConsecutiveTimeouts: MAX_CONSECUTIVE_TIMEOUTS,
+  });
+  if (unread.length > 0) {
+    console.warn(`backup folder: ${unread.length} case file(s) not read this time; they will be checked before being overwritten`);
   }
+  if (folderState !== scanState) return [];
+  recordScan(folderState, ids, complete, results);
+  const cases: Genogram[] = [];
+  for (const r of results.values()) if (r.kind === 'found') cases.push(r.case);
   return cases;
 }
 

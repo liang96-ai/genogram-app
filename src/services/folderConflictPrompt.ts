@@ -17,7 +17,15 @@ const fmt = (iso: string): string => {
 };
 
 /** @returns 採用了資料夾版本的個案 id(呼叫端有採用時重載清單;正在編輯的那份要換新) */
-export async function promptNewerInFolder(pairs?: NewerPair[]): Promise<string[]> {
+export async function promptNewerInFolder(
+  pairs?: NewerPair[],
+  opts?: {
+    /** 寫入資料夾版本之前呼叫:丟掉這個個案排隊中的自動存檔,免得舊畫面內容在換畫面前被寫回去 */
+    beforeAdopt?: (id: string) => void;
+    /** 寫入資料夾版本之後馬上呼叫:正開著的個案畫面立刻換新,不等其他個案問完 */
+    afterAdopt?: (id: string) => Promise<void>;
+  },
+): Promise<string[]> {
   const list = pairs ?? (await findNewerInFolder());
   if (list.length === 0) return [];
   const { showConfirm, language } = useGenogramStore.getState();
@@ -32,7 +40,9 @@ export async function promptNewerInFolder(pairs?: NewerPair[]): Promise<string[]
       { yes: t(language, 'rescue.useFolder'), no: t(language, 'rescue.keepLocal'), tone: 'normal' },
     );
     if (useFolder) {
+      opts?.beforeAdopt?.(folder.id);
       await adoptFolderVersion(folder);
+      await opts?.afterAdopt?.(folder.id);
       adopted.push(folder.id);
     } else {
       await rememberFolderDecision(folder);

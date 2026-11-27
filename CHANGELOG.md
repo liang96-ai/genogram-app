@@ -3,6 +3,15 @@
 給使用者看的版本說明。技術細節請見 git 歷史。
 User-facing release notes; see git history for technical details.
 
+## 1.7.1 — 2026-11-27
+
+**English summary:** Fixes computers that stayed on "Loading…". If you had set a backup folder, the app used to read every case in that folder before showing the home page; when the folder was on OneDrive, Google Drive or iCloud and files were not downloaded yet, it could wait forever. The home page now opens right away and the folder is read in the background, with a time limit for each file. A file that could not be read is never overwritten: before saving over it, the app reads it again, and if the folder copy is newer it asks which version to keep. If loading takes more than 8 seconds, the screen explains that your data is safe and offers a Reload button.
+
+### 修正
+- **設過備份資料夾的電腦,打開時不再卡在「載入中」。** 以前要把資料夾裡每個個案讀完才進首頁;資料夾放在 OneDrive、Google 雲端硬碟、iCloud,檔案還沒下載到電腦時,會一直等下去。現在先進首頁,資料夾在背景讀,每個檔最多等 5 秒。
+- **沒讀到的檔不會被蓋掉。** 要存回資料夾之前會先再讀一次;資料夾裡那份比較新(例如另一台電腦改過),會先問你要用哪一份。
+- **載入比平常久時,畫面會說明。** 超過 8 秒會告訴你資料還在、請不要清除瀏覽器資料,並提供「重新整理」按鈕和一個回報用的代碼。
+
 ## 1.7.0 — 2026-11-23
 
 **English summary:** A settings page, smoother navigation, and tidier circles. Year display (ROC or AD) is now one app-wide switch in the new Settings page instead of a checkbox on every person; Taiwan defaults to ROC years. The mouse wheel and two-finger scrolling now move the canvas, while Ctrl/⌘ + wheel or a pinch zooms around the pointer; the 100% button zooms in place and Fit includes units and circles. You can pick the number shown on a marriage line (1–8), and other marriages shift to make room; relationship lines can carry a number as your own marker. Age accepts approximate input and shows 40+ or ?. Household circles now route around people who are not members and have rounded corners; circles drawn with the pen follow your hand and tidy up into the same rounded shape. Selecting everything and dragging now moves circles too.

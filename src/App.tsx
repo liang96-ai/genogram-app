@@ -19,10 +19,11 @@ import { useT } from './i18n';
 import { getScale } from './components/Scales/registry';
 import { db } from './services/database';
 import type { Genogram } from './types/genogram';
-import { loadRootDirHandle, writeCaseJson,
+import { loadRootDirHandle, writeCaseJson, writeCaseJsonChecked, readCaseFromFolder,
   loadAllCasesFromFolder,
 } from './services/fileSystem';
-import { findNewerInFolder, rescueCasesFromFolder } from './services/folderRescue';
+import { findNewerInFolder, isFolderDecided, rescueCasesFromFolder } from './services/folderRescue';
+import { PERMISSION_TIMEOUT_MS, READ_TIMEOUT_MS, isNewer, withTimeout } from './services/folderGuard';
 import { promptNewerInFolder } from './services/folderConflictPrompt';
 import { OPEN_SCALE_PICKER_EVENT, OPEN_QUICK_BUILD_EVENT } from './services/uiEvents';
 import { modalCount } from './components/ui/modalStack';
@@ -99,6 +100,9 @@ export default function App() {
     tRef.current = t;
   }, [t]);
   const [loaded, setLoaded] = useState(false);
+  // 載入超過 8 秒 → 顯示說明與「重新整理」(1.7.1);loadStep 是給使用者回報用的代碼
+  const [loadSlow, setLoadSlow] = useState(false);
+  const [loadStep, setLoadStep] = useState<'L1' | 'L2'>('L1');
   // 儲存異常警示(#120):db = IndexedDB 失敗(紅)/ folder = 資料夾備份失效(黃)
   const [saveIssue, setSaveIssue] = useState<null | 'db' | 'folder'>(null);
   // 同個案開兩個視窗警告(#124)
@@ -110,8 +114,10 @@ export default function App() {
   const pendingSave = useRef<Genogram | null>(null);
   // 使用者是否設定過備份資料夾(settings 有紀錄;權限休眠時 rootDirHandle 是 null)
   const folderConfiguredRef = useRef(false);
-  // 啟動時掃到的資料夾個案 —— 載入完成後才拿來問「資料夾有較新版本」
-  const newerCandidatesRef = useRef<Genogram[] | null>(null);
+  // 啟動時資料夾權限還在 → 進首頁之後才在背景掃資料夾(1.7.1:以前掃完才離開「載入中」,雲端硬碟會卡住)
+  const folderScanPendingRef = useRef(false);
+  // 存檔時發現資料夾裡有別台改過的版本 → 問使用者(同一個個案同時只問一次)
+  const reconcileRef = useRef<(id: string) => void>(() => undefined);
   // 「開啟不算編輯」的判準資料(services/saveSemantics.ts):
   //   openedAtRef:每個個案開檔當下的 lastModifiedAt;touchedRef:這次開啟後已寫過變動的個案
   const openedAtRef = useRef<Map<string, string>>(new Map());
@@ -161,11 +167,14 @@ export default function App() {
     );
     if (untouched) return dbWrite;
     // 同時寫一份到資料夾:沒設定過 → 靜默;設定過但失敗 → 黃色警示(#120)
-    writeCaseJson(g).then(
-      (ok) => {
-        if (!ok && folderConfiguredRef.current) {
+    // 1.7.1:資料夾那份比這次開檔時新(別台電腦改過)→ 不覆蓋,改問使用者
+    writeCaseJsonChecked(g, { baseAt: openedAtRef.current.get(g.id) }).then(
+      (result) => {
+        if (result === 'conflict') {
+          reconcileRef.current(g.id);
+        } else if (result === 'failed' && folderConfiguredRef.current) {
           setSaveIssue((prev) => (prev === 'db' ? prev : 'folder'));
-        } else if (ok) {
+        } else if (result === 'ok') {
           setSaveIssue((prev) => (prev === 'folder' ? null : prev));
         }
       },
@@ -174,27 +183,109 @@ export default function App() {
     return dbWrite;
   }, []);
 
-  // 載入完成(ConfirmDialog 已掛在 list / edit 兩個分支)→ 才問「資料夾有較新版本」
+  // 採用資料夾版本前:丟掉這個個案排隊中的自動存檔(畫面換成資料夾版本前不能把舊內容寫回去)
+  const dropPendingSave = useCallback((id: string) => {
+    if (pendingSave.current?.id !== id) return;
+    pendingSave.current = null;
+    if (saveTimer.current !== null) {
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = null;
+    }
+  }, []);
+
+  // 存檔時發現資料夾那份比較新(1.7.1)→ 問「用資料夾的版本 / 保留這台的版本」。
+  // 典型情況:啟動時這個檔還沒從雲端下載好、沒讀到,使用者就開始編輯了。
+  const reconcilingRef = useRef<Set<string>>(new Set());
+  const reconcileFolderCase = useCallback(
+    async (id: string) => {
+      if (reconcilingRef.current.has(id)) return;
+      reconcilingRef.current.add(id);
+      try {
+        const r = await withTimeout(readCaseFromFolder(id), READ_TIMEOUT_MS);
+        if (!r.ok || r.value.kind !== 'found') {
+          // 還是讀不到 → 這次沒備份到資料夾,亮黃燈;下次存檔再判斷
+          if (folderConfiguredRef.current) setSaveIssue((prev) => (prev === 'db' ? prev : 'folder'));
+          return;
+        }
+        const folder = r.value.case;
+        const latestLocal = async () => {
+          const st = useGenogramStore.getState();
+          return st.appMode === 'edit' && st.currentCase?.id === id
+            ? st.currentCase
+            : await db.cases.get(id);
+        };
+        const local = await latestLocal();
+        if (!local) return;
+        const base = openedAtRef.current.get(id) ?? local.lastModifiedAt;
+        if (isNewer(folder.lastModifiedAt, base) && !(await isFolderDecided(folder))) {
+          // 對話框上「這台電腦」的時間用開檔當下的版本,才看得出資料夾那份比較新
+          const adopted = await promptNewerInFolder(
+            [{ folder, local: { ...local, lastModifiedAt: base } }],
+            {
+              beforeAdopt: dropPendingSave,
+              afterAdopt: (aid) => useGenogramStore.getState().reloadCaseIfOpen(aid),
+            },
+          );
+          if (adopted.includes(id)) {
+            await loadCaseList();
+            return;
+          }
+        }
+        // 保留這台的版本(或之前已經決定過)→ 寫出最新的這份
+        const latest = await latestLocal();
+        if (latest && (await writeCaseJson(latest, { force: true }))) {
+          setSaveIssue((prev) => (prev === 'folder' ? null : prev));
+        }
+      } catch (err) {
+        console.error('folder conflict check failed:', err);
+      } finally {
+        reconcilingRef.current.delete(id);
+      }
+    },
+    [loadCaseList, dropPendingSave],
+  );
   useEffect(() => {
-    if (!loaded) return;
-    const cases = newerCandidatesRef.current;
-    if (!cases) return;
-    newerCandidatesRef.current = null;
+    reconcileRef.current = (id) => void reconcileFolderCase(id);
+  }, [reconcileFolderCase]);
+
+  // 進首頁之後才在背景掃備份資料夾(1.7.1)。
+  // 掃描有時間上限(folderGuard.ts);沒讀到的檔,之後寫回前會先補讀,不會被蓋掉。
+  useEffect(() => {
+    if (!loaded || !folderScanPendingRef.current) return;
+    folderScanPendingRef.current = false;
+    let cancelled = false;
     void (async () => {
       try {
-        const adopted = await promptNewerInFolder(await findNewerInFolder(cases));
+        const folderCases = await loadAllCasesFromFolder();
+        if (cancelled) return;
+        const restored = await rescueCasesFromFolder(folderCases);
+        if (restored > 0) await loadCaseList();
+        // 資料夾裡比這台新的版本 → 問使用者;採用的個案若正開著,畫面也換成新的
+        const adopted = await promptNewerInFolder(await findNewerInFolder(folderCases), {
+          beforeAdopt: dropPendingSave,
+          afterAdopt: (id) => useGenogramStore.getState().reloadCaseIfOpen(id),
+        });
         if (adopted.length > 0) await loadCaseList();
       } catch (err) {
-        console.error('newer-in-folder prompt failed:', err);
+        console.error('scan folder failed:', err);
       }
     })();
-  }, [loaded, loadCaseList]);
+    return () => {
+      cancelled = true;
+    };
+  }, [loaded, loadCaseList, dropPendingSave]);
+
+  // 載入超過 8 秒 → 顯示說明(1.7.1)
+  useEffect(() => {
+    if (loaded) return;
+    const id = window.setTimeout(() => setLoadSlow(true), 8000);
+    return () => window.clearTimeout(id);
+  }, [loaded]);
 
   // 初始化:
   //   1. 載歷史 + 個案清單(IndexedDB)
-  //   2. 嘗試還原使用者選過的資料夾權限
-  //   3. 從資料夾掃出 IndexedDB 沒有的個案 → 補進來(資料救援)
-  //   4. 若 FSA 支援且還沒設過資料夾 → 跳設定 prompt
+  //   2. 嘗試還原使用者選過的資料夾權限(最多等 3 秒)
+  //   3. 進首頁;資料夾掃描與救援在背景跑(上面那個 effect)
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -222,24 +313,22 @@ export default function App() {
           folderConfiguredRef.current = false;
         }
 
-        // 嘗試還原資料夾權限(若使用者已選過且權限還在)
-        const dirHandle = await loadRootDirHandle();
-
-        if (dirHandle) {
-          // 掃資料夾 → 找 IndexedDB 沒有的個案補進去(抽成共用 rescueCasesFromFolder,
-          // 所有「選資料夾」入口也會呼叫同一份 —— 換電腦選完資料夾個案要立刻出現)
-          try {
-            // 整個資料夾只掃一次(iCloud 未下載的 placeholder 每讀一個檔都要等)
-            const folderCases = await loadAllCasesFromFolder();
-            const restored = await rescueCasesFromFolder(folderCases);
-            if (restored > 0) await loadCaseList();
-            // 資料夾裡比這台新的版本 → 留到首頁畫出來(ConfirmDialog 已掛上)再問。
-            // 在這裡 await 會永遠等不到按鈕,整個 App 卡在「載入中」(2026-09-03 審查抓到)
-            newerCandidatesRef.current = folderCases;
-          } catch (err) {
-            console.error('scan folder failed:', err);
-          }
+        // 嘗試還原資料夾權限(若使用者已選過且權限還在)。
+        // 這一步留在進首頁之前:附件分頁開啟時要知道有沒有資料夾,第一次存檔也要知道要不要寫資料夾。
+        // 最多等 3 秒;逾時就當這次沒有資料夾,晚到的結果也不套用(要用時會再問權限)。
+        if (!cancelled) setLoadStep('L2');
+        let abandoned = false;
+        const perm = await withTimeout(
+          loadRootDirHandle({ isCancelled: () => abandoned }),
+          PERMISSION_TIMEOUT_MS,
+        );
+        if (!perm.ok) {
+          abandoned = true;
+          console.warn('restoring backup folder permission timed out; skipping folder this time');
         }
+        // 掃資料夾 → 找 IndexedDB 沒有的個案補進去(抽成共用 rescueCasesFromFolder,
+        // 所有「選資料夾」入口也會呼叫同一份 —— 換電腦選完資料夾個案要立刻出現)
+        if (perm.ok && perm.value) folderScanPendingRef.current = true;
         // 改成「點新增個案時才彈 FolderSetupModal」(在 CaseList 處理),
         // 不在 app 載入時就彈 — 避免跟首頁隱私彈窗連續疊兩個 modal
       } catch (err) {
@@ -640,15 +729,45 @@ export default function App() {
       <div
         style={{
           display: 'flex',
+          flexDirection: 'column',
           alignItems: 'center',
           justifyContent: 'center',
+          gap: 12,
           width: '100vw',
           height: '100vh',
+          padding: '0 24px',
+          boxSizing: 'border-box',
           color: '#86868b',
           fontSize: 14,
+          textAlign: 'center',
         }}
       >
-        {t('editor.loading')}
+        <div>{t('editor.loading')}</div>
+        {loadSlow && (
+          <>
+            <div style={{ maxWidth: 420, color: '#3a3a3c', lineHeight: 1.6 }}>
+              {t('editor.loadingSlow')}
+            </div>
+            <button
+              onClick={() => window.location.reload()}
+              style={{
+                padding: '8px 18px',
+                background: '#007aff',
+                color: '#fff',
+                border: 'none',
+                borderRadius: 8,
+                fontSize: 14,
+                cursor: 'pointer',
+                fontFamily: 'inherit',
+              }}
+            >
+              {t('editor.loadingReload')}
+            </button>
+            <div style={{ fontSize: 11, color: '#aeaeb2' }}>
+              {t('editor.loadingCode', { code: loadStep })}
+            </div>
+          </>
+        )}
       </div>
     );
   }

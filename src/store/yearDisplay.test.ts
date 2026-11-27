@@ -19,11 +19,12 @@ vi.mock('../services/database', () => ({
       get: async (k: string) => (mem.settings.has(k) ? { key: k, value: mem.settings.get(k) } : undefined),
       put: async (r: { key: string; value: unknown }) => void mem.settings.set(r.key, r.value),
     },
-    cases: { toArray: async () => mem.cases },
+    cases: { toArray: vi.fn(async () => mem.cases) },
   },
 }));
 
 import { createEmptyCase, useGenogramStore } from './genogramStore';
+import { db } from '../services/database';
 
 const caseWith = (flags: Array<boolean | undefined>): Genogram => {
   const c = createEmptyCase('x');
@@ -72,6 +73,12 @@ describe('loadYearDisplay', () => {
     await useGenogramStore.getState().loadYearDisplay();
     expect(useGenogramStore.getState().yearDisplay).toBe('roc');
     expect(mem.settings.has('yearDisplayChoice')).toBe(false);
+  });
+  it('沒選過、台灣地區 → 不必把所有個案讀一遍', async () => {
+    mem.env = { ...TW, languages: [...TW.languages] };
+    vi.mocked(db.cases.toArray).mockClear();
+    await useGenogramStore.getState().loadYearDisplay();
+    expect(db.cases.toArray).not.toHaveBeenCalled();
   });
   it('沒選過、非台灣、舊個案有人勾 → 民國', async () => {
     mem.cases = [caseWith([true])];

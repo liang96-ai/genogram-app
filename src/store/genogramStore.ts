@@ -1091,6 +1091,9 @@ function savePrivateFields(fields: Record<PrivacyField, boolean>): void {
     .catch((err) => console.error('save privateFields failed:', err));
 }
 
+/** 確認框排隊用(showConfirm) */
+let confirmQueue: Promise<unknown> = Promise.resolve();
+
 export const useGenogramStore = create<GenogramStore>((set, get) => ({
   showTutorial: false,
   setShowTutorial: (v) => set({ showTutorial: v }),
@@ -1199,21 +1202,24 @@ export const useGenogramStore = create<GenogramStore>((set, get) => ({
     const cur = get().currentCase;
     try {
       let updated;
+      let baseAt: string | undefined; // 改名前的修改時間:資料夾那份比它新就不覆蓋(1.7.1)
       if (cur && cur.id === id && get().appMode === 'edit') {
         // 只在正在編輯它時才用記憶體那份(回到列表後記憶體裡的可能已經過期,例如剛採用了資料夾版本)。
         // 先改畫面上的這份(以最新狀態為準,不用 await 之前的舊快照,免得吃掉等待期間的編輯),再寫資料庫。
         // 個案名稱是整份文件的屬性,不進復原紀錄;復原/重做時會保留目前的名稱(見 undo/redo)。
+        baseAt = get().loadedSnapshot?.id === id ? get().loadedSnapshot!.lastModifiedAt : undefined;
         updated = touch({ ...get().currentCase!, caseName: trimmed });
         set({ currentCase: updated });
         await db.cases.put(updated);
       } else {
         const c = await db.cases.get(id);
         if (!c) return;
+        baseAt = c.lastModifiedAt;
         updated = touch({ ...c, caseName: trimmed });
         await db.cases.put(updated);
       }
       // 同步寫到資料夾 case.json(best effort)
-      writeCaseJson(updated).catch((err) =>
+      writeCaseJson(updated, { baseAt }).catch((err) =>
         console.error('rename writeCaseJson failed:', err),
       );
       // 重整清單(若在列表頁)
@@ -1388,7 +1394,9 @@ export const useGenogramStore = create<GenogramStore>((set, get) => ({
         set({ yearDisplay: saved });
         return;
       }
-      set({ yearDisplay: decideYearDisplay(await db.cases.toArray(), localeEnv()) });
+      // 台灣地區直接用民國,不必為了看舊檔有沒有勾民國年把所有個案讀一遍(1.7.1)
+      const env = localeEnv();
+      set({ yearDisplay: isTaiwan(env) ? 'roc' : decideYearDisplay(await db.cases.toArray(), env) });
     } catch (err) {
       console.error('loadYearDisplay failed:', err);
     }
@@ -3430,11 +3438,13 @@ export const useGenogramStore = create<GenogramStore>((set, get) => ({
   },
 
   confirmState: null,
+  // 確認框一次只顯示一個;同時有好幾個要問時排隊,前一個答完才出下一個(1.7.1)。
+  // 以前後到的會直接蓋掉前一個,前一個的呼叫端就永遠等不到答案。
   showConfirm: (
     message: string,
     opts?: { yes?: string; no?: string; tone?: 'danger' | 'normal' },
-  ) =>
-    new Promise<boolean>((resolve) => {
+  ) => {
+    const ask = () => new Promise<boolean>((resolve) => {
       set({
         confirmState: {
           message,
@@ -3451,7 +3461,11 @@ export const useGenogramStore = create<GenogramStore>((set, get) => ({
           },
         },
       });
-    }),
+    });
+    const answer = confirmQueue.then(ask);
+    confirmQueue = answer.catch(() => false);
+    return answer;
+  },
 }));
 
 // 給參考個案往返測試用:開檔時的遷移必須保留未知欄位(docs/VERSIONING.md 規則 2)

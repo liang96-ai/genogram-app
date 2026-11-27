@@ -74,6 +74,10 @@ async function decidedVersions(): Promise<Set<string>> {
   const v = row?.value;
   return new Set(Array.isArray(v) ? (v as string[]) : []);
 }
+/** 使用者對這個資料夾版本已經答過了嗎(1.7.1:編輯時發現衝突,答過就不再問) */
+export async function isFolderDecided(g: Genogram): Promise<boolean> {
+  return (await decidedVersions()).has(`${g.id}@${g.lastModifiedAt}`);
+}
 export async function rememberFolderDecision(g: Genogram): Promise<void> {
   const set = await decidedVersions();
   set.add(`${g.id}@${g.lastModifiedAt}`);

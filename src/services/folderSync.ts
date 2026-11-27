@@ -25,9 +25,10 @@ export async function syncAfterFolderPick(): Promise<number> {
   try {
     const newer = await findNewerInFolder(folderCases);
     hold = new Set(newer.map((p) => p.folder.id));
-    const adopted = await promptNewerInFolder(newer);
-    // 正在編輯的個案改用了資料夾版本 → 畫面上那份也換掉;否則下一次自動存檔會把舊版寫回去,等於白選
-    for (const id of adopted) await useGenogramStore.getState().reloadCaseIfOpen(id);
+    // 正在編輯的個案改用了資料夾版本 → 畫面上那份馬上換掉;否則下一次自動存檔會把舊版寫回去,等於白選
+    await promptNewerInFolder(newer, {
+      afterAdopt: (id) => useGenogramStore.getState().reloadCaseIfOpen(id),
+    });
   } catch (err) {
     console.error('check newer in folder failed:', err);
   }
@@ -37,9 +38,12 @@ export async function syncAfterFolderPick(): Promise<number> {
       if (hold.has(id)) continue;
       // 每筆寫出前取最新版:正在編輯的那份用畫面上的(含還沒存的編輯),其他重讀資料庫。
       // 用開頭一次讀出的快照,使用者邊改邊同步時會把資料夾寫回舊版
-      const { currentCase, appMode } = useGenogramStore.getState();
-      const latest = appMode === 'edit' && currentCase?.id === id ? currentCase : await db.cases.get(id);
-      if (latest) await writeCaseJson(latest);
+      const { currentCase, appMode, loadedSnapshot } = useGenogramStore.getState();
+      const editing = appMode === 'edit' && currentCase?.id === id;
+      const latest = editing ? currentCase : await db.cases.get(id);
+      // 正在編輯的那份:比對起點用開檔當下的時間,另一台在這之後改過就不覆蓋(1.7.1)
+      const baseAt = editing && loadedSnapshot?.id === id ? loadedSnapshot.lastModifiedAt : undefined;
+      if (latest) await writeCaseJson(latest, { baseAt });
     }
   } catch (err) {
     console.error('sync to folder failed:', err);
